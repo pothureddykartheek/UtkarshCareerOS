@@ -29,6 +29,7 @@ import {
   type WorkspaceView,
 } from "../context/CareerOSContext.tsx";
 import { CAREER_STAGE_LABELS, type FutureModuleId } from "../domain/types.ts";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 
 const DISCOVER_ICONS: Record<DiscoverSubView, typeof Compass> = {
   overview: Compass,
@@ -64,6 +65,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     openProfileEditor,
     closeProfileEditor,
     targetCareerTitle,
+    authoritativeTargetCareerTitle,
     exportProfileJson,
     resetProfile,
     statusMessage,
@@ -223,17 +225,17 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
         <div className="rounded-lg border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#152236] p-3 space-y-1.5 shadow-xs dark:shadow-none">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#172033] dark:text-white truncate">
-              {profile.identity.fullName.trim() || "First-Year Explorer"}
+              {profile.identity.fullName.trim() || `${formatAcademicYearLabel(profile.identity.academicYear)} Explorer`}
             </span>
             <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
               {profile.careerState.shortlistedCareerIds.length}/3
             </span>
           </div>
           <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
-            {profile.identity.degreeProgram} · {profile.identity.academicYear}
+            {profile.identity.degreeProgram} · {formatAcademicYearLabel(profile.identity.academicYear)}
           </div>
           <div className="text-xs font-medium text-[#176B50] dark:text-[#C9A45C] truncate">
-            {targetCareerTitle ?? (hasSavedProfile ? "Profile saved" : "Draft profile")}
+            {targetCareerTitle ?? authoritativeTargetCareerTitle}
           </div>
           <div className="pt-0.5">
             <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-[#176B50]/10 border border-[#176B50]/25 text-[#176B50] dark:bg-[#176B50]/20 dark:border-[#176B50]/40 dark:text-emerald-300">

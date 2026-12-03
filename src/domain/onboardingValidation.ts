@@ -13,6 +13,7 @@ import {
   type UndergraduateStageData,
   type WorkingProfessionalStageData,
 } from "./types.ts";
+import { bumpProfileVersionAndMarkStale } from "./profileSync.ts";
 
 export type StepValidationErrors = Record<string, string>;
 
@@ -349,7 +350,7 @@ export function transitionProfileToNewStage(
     updatedIdentity.branch = mergedStageData.workingProfessional?.currentRole || "Technology";
   }
 
-  return {
+  const nextProfile: StudentProfile = {
     ...profile,
     updatedAt: new Date().toISOString(),
     careerStage: newStage,
@@ -365,6 +366,8 @@ export function transitionProfileToNewStage(
       lastDiscoveryUpdate: new Date().toISOString(),
     },
   };
+
+  return bumpProfileVersionAndMarkStale(profile, nextProfile);
 }
 
 export function applyProfileEditsPreservingCareerState(
@@ -403,7 +406,7 @@ export function applyProfileEditsPreservingCareerState(
     ];
   }
 
-  return {
+  const nextProfile: StudentProfile = {
     ...existing,
     updatedAt: now,
     careerStage,
@@ -423,7 +426,7 @@ export function applyProfileEditsPreservingCareerState(
       twelveMonthGoal: draft.discoveryTraits.twelveMonthGoal.trim(),
     },
     currentSkills: draft.currentSkills.map((s) => ({ ...s })),
-    // Explicitly preserve shortlist, target career, completed actions/milestones/projects
+    // Explicitly preserve shortlist, target career, bookmarks, projects, jobs, identity, checklists
     careerState: {
       targetCareerId: existing.careerState.targetCareerId,
       shortlistedCareerIds: [...existing.careerState.shortlistedCareerIds],
@@ -440,6 +443,9 @@ export function applyProfileEditsPreservingCareerState(
       completedProjectTitles: existing.discoveryOutputs.completedProjectTitles
         ? [...existing.discoveryOutputs.completedProjectTitles]
         : [],
+      bookmarkedOpportunityIds: existing.discoveryOutputs.bookmarkedOpportunityIds
+        ? [...existing.discoveryOutputs.bookmarkedOpportunityIds]
+        : [],
       profileDirtySinceLastRecommend: hasExistingRecommendations
         ? true
         : existing.discoveryOutputs.profileDirtySinceLastRecommend,
@@ -452,4 +458,6 @@ export function applyProfileEditsPreservingCareerState(
       lastDiscoveryUpdate: now,
     },
   };
+
+  return bumpProfileVersionAndMarkStale(existing, nextProfile);
 }

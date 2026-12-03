@@ -17,6 +17,7 @@ import {
   type DomainFilter,
 } from "../domain/discoverSelectors.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 
 const DOMAIN_TABS: { id: DomainFilter; label: string }[] = [
   { id: "all", label: "All Domains" },
@@ -103,8 +104,9 @@ export function ExploreCatalog() {
               Technology, Product &amp; Design Paths
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Inspect day-to-day reality, core prerequisites, and first-year projects. Shortlist up
-              to 3 paths to compare them side by side.
+              Inspect day-to-day reality, core prerequisites, and starter projects calibrated to{" "}
+              {formatAcademicYearLabel(profile.identity.academicYear)}. Shortlist up to 3 paths to
+              compare them side by side.
             </p>
           </div>
 
@@ -406,7 +408,12 @@ export function ExploreCatalog() {
             {/* Starter Projects & Trade-Off */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-lg border border-slate-800 bg-[#080E1A] p-4 space-y-2">
-                <h3 className="text-xs font-semibold text-[#3B82F6]">First-Year Project Ideas</h3>
+                <h3 className="text-xs font-semibold text-[#3B82F6]">
+                  {profile.careerStage === "undergraduate" &&
+                  profile.identity.academicYear === "1st-year"
+                    ? "First-Year Project Ideas"
+                    : "Starter Project Ideas"}
+                </h3>
                 <ul className="space-y-1.5 text-xs text-slate-300 leading-relaxed">
                   {inspectedTrack.firstYearProjects.map((proj, i) => (
                     <li key={i}>• {proj}</li>

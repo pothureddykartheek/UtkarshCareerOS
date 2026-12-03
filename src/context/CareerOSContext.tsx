@@ -11,11 +11,10 @@ import {
 import {
   createDefaultStudentProfile,
   type FutureModuleId,
+  type MultiAgentAssessmentSnapshot,
   type StudentProfile,
 } from "../domain/types.ts";
 import type {
-  AiExecutionMetadata,
-  AiExecutionSource,
   AiProviderStatusSnapshot,
   CareerAgentResponse,
   CareerAgentTurn,
@@ -34,6 +33,12 @@ import {
   isAiRequestCancelledError,
   type AiActionKey,
 } from "../domain/aiRequestClient.ts";
+import {
+  buildGenerationMetadata,
+  bumpProfileVersionAndMarkStale,
+  resolveAuthoritativeTargetCareer,
+  resolveAuthoritativeTargetCareerId,
+} from "../domain/profileSync.ts";
 import type { ProfileRepository } from "../repositories/ProfileRepository.ts";
 import { LocalStorageProfileRepository } from "../repositories/LocalStorageProfileRepository.ts";
 
@@ -72,6 +77,8 @@ export const UPCOMING_MODULES: UpcomingModuleItem[] = [
   { id: "agent", label: "AI Career Agent", statusLabel: "Active", interactive: true, viewId: "agent" },
 ];
 
+export type MultiAgentAssessmentClientRun = MultiAgentAssessmentSnapshot;
+
 export interface CareerOSContextValue {
   profile: StudentProfile;
   hasSavedProfile: boolean;
@@ -92,6 +99,7 @@ export interface CareerOSContextValue {
   comparisonLoading: boolean;
   comparisonError: string | null;
   generateComparison: (careerIds: string[]) => Promise<void>;
+  setTargetCareer: (careerId: string) => Promise<void>;
   pinTargetCareer: (careerId: string) => Promise<void>;
   toggleShortlistCareer: (careerId: string) => Promise<void>;
   markCareerExplored: (careerId: string) => Promise<void>;
@@ -130,68 +138,13 @@ export interface CareerOSContextValue {
   runMultiAgentAssessment: (options?: { allowFallback?: boolean }) => Promise<void>;
   catalogCount: number;
   targetCareerTitle: string | null;
+  authoritativeTargetCareerId: string;
+  authoritativeTargetCareerTitle: string;
   statusMessage: string | null;
   errorMessage: string | null;
   clearFeedback: () => void;
   theme: "dark" | "light";
   toggleTheme: () => void;
-}
-
-export interface MultiAgentAssessmentClientRun {
-  assessmentId: string;
-  profileId: string;
-  careerStage: string;
-  status: "running" | "completed" | "failed";
-  stages: Record<
-    number,
-    {
-      stageNumber: number;
-      status: string;
-      agents: Record<
-        string,
-        {
-          agentId: string;
-          status: string;
-          result: any;
-          evidence: string[];
-          warnings: string[];
-          aiMeta?: AiExecutionMetadata;
-          durationMs?: number;
-          error?: string;
-        }
-      >;
-    }
-  >;
-  aiSummary?: {
-    completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
-    totalAgents: number;
-    aiGeneratedCount: number;
-    fallbackCount: number;
-    failedCount: number;
-    providersUsed: AiExecutionSource[];
-    modelsUsed: string[];
-    fallbackAgents: string[];
-    failedAgents: string[];
-  };
-  consolidatedReport?: {
-    assessmentId: string;
-    generatedAt: string;
-    warnings: string[];
-    aiSummary?: {
-      completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
-      totalAgents: number;
-      aiGeneratedCount: number;
-      fallbackCount: number;
-      failedCount: number;
-      providersUsed: AiExecutionSource[];
-      modelsUsed: string[];
-      fallbackAgents: string[];
-      failedAgents: string[];
-    };
-    sections: Record<number, any>;
-  };
-  startedAt: string;
-  completedAt?: string;
 }
 
 const CareerOSContext = createContext<CareerOSContextValue | null>(null);
@@ -266,6 +219,13 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
   const inFlightRef = useRef<AiInFlightRegistry>(new AiInFlightRegistry());
 
+  const syncCareerSelectorsToProfile = useCallback((nextProfile: StudentProfile) => {
+    const resolvedId = resolveAuthoritativeTargetCareerId(nextProfile);
+    setSelectedSkillGapCareerId(resolvedId);
+    setSelectedRoadmapCareerId(resolvedId);
+    setSelectedLearnCareerId(resolvedId);
+  }, []);
+
   useEffect(() => {
     const registry = inFlightRef.current;
     return () => {
@@ -299,21 +259,20 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       .then((loaded) => {
         if (!active) return;
         if (loaded) {
+          profileRef.current = loaded;
           setProfile(loaded);
+          setMultiAgentRun(loaded.discoveryOutputs.multiAgentAssessment ?? null);
           setHasSavedProfile(true);
           setWizardOpen(!loaded.moduleProgress.discoverCompleted);
-          const preferredCareer =
-            loaded.careerState.targetCareerId ??
-            loaded.careerState.shortlistedCareerIds[0] ??
-            loaded.discoveryOutputs.recommendations[0]?.careerId ??
-            CAREER_CATALOG[0].id;
-          setSelectedSkillGapCareerId(preferredCareer);
-          setSelectedRoadmapCareerId(preferredCareer);
-          setSelectedLearnCareerId(preferredCareer);
+          syncCareerSelectorsToProfile(loaded);
         } else {
-          setProfile(createDefaultStudentProfile());
+          const fresh = createDefaultStudentProfile();
+          profileRef.current = fresh;
+          setProfile(fresh);
+          setMultiAgentRun(null);
           setHasSavedProfile(false);
           setWizardOpen(false);
+          syncCareerSelectorsToProfile(fresh);
         }
       })
       .catch((err) => {
@@ -329,18 +288,24 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     return () => {
       active = false;
     };
-  }, [repo]);
+  }, [repo, syncCareerSelectorsToProfile]);
 
   const mergeAndSaveProfile = useCallback(
     async (updater: (current: StudentProfile) => StudentProfile): Promise<StudentProfile> => {
-      const next = updater(profileRef.current);
-      const saved = await repo.save(next);
+      const prev = profileRef.current;
+      const rawNext = updater(prev);
+      const versioned = bumpProfileVersionAndMarkStale(prev, rawNext);
+      const saved = await repo.save(versioned);
       profileRef.current = saved;
       setProfile(saved);
+      setMultiAgentRun(saved.discoveryOutputs.multiAgentAssessment ?? null);
       setHasSavedProfile(true);
+      if (prev.careerState.targetCareerId !== saved.careerState.targetCareerId) {
+        syncCareerSelectorsToProfile(saved);
+      }
       return saved;
     },
-    [repo]
+    [repo, syncCareerSelectorsToProfile]
   );
 
   const cancelAiRequest = useCallback((key: AiActionKey) => {
@@ -432,16 +397,22 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
   const saveProfile = useCallback(
     async (nextProfile: StudentProfile) => {
       setErrorMessage(null);
-      const saved = await repo.save(nextProfile);
+      const prev = profileRef.current;
+      const versioned = bumpProfileVersionAndMarkStale(prev, nextProfile);
+      const saved = await repo.save(versioned);
       profileRef.current = saved;
       setProfile(saved);
+      setMultiAgentRun(saved.discoveryOutputs.multiAgentAssessment ?? null);
       setHasSavedProfile(true);
+      if (prev.careerState.targetCareerId !== saved.careerState.targetCareerId) {
+        syncCareerSelectorsToProfile(saved);
+      }
       if (saved.moduleProgress.discoverCompleted) {
         setStatusMessage("Student profile saved.");
       }
       return saved;
     },
-    [repo]
+    [repo, syncCareerSelectorsToProfile]
   );
 
   const generateRecommendations = useCallback(
@@ -450,6 +421,11 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = overrideProfile ?? profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+      const capturedTargetId = resolveAuthoritativeTargetCareerId(sourceProfile);
+
       setRecommendationsLoading(true);
       setRecommendationsError(null);
 
@@ -473,24 +449,48 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("recommend", req.requestId)) return;
 
+        let markedStaleMidFlight = false;
+
         await mergeAndSaveProfile((latest) => {
-          const base = overrideProfile ?? latest;
+          const latestVersion = latest.profileVersion ?? 1;
+          const changedMidFlight =
+            latestVersion !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage;
+          markedStaleMidFlight = changedMidFlight;
+
+          const generationMeta = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                capturedTargetId,
+                true,
+                "Profile changed while recommendations were generating. Refresh to align with latest profile."
+              )
+            : buildGenerationMetadata(
+                latest,
+                resolveAuthoritativeTargetCareerId(latest),
+                false
+              );
+
           return {
-            ...base,
+            ...latest,
             discoveryOutputs: {
-              ...base.discoveryOutputs,
+              ...latest.discoveryOutputs,
               recommendations: payload.recommendations,
               recommendationMethodology: payload.methodologyNote,
               recommendationAiMeta: payload.aiMeta,
-              profileDirtySinceLastRecommend: false,
+              recommendationMeta: generationMeta,
+              profileDirtySinceLastRecommend: changedMidFlight,
             },
           };
         });
 
         setStatusMessage(
-          payload.aiMeta?.isAiGenerated === false
-            ? "Career recommendations updated via deterministic rule-based fallback (Not AI-generated)."
-            : "Personalized career recommendations updated."
+          markedStaleMidFlight
+            ? "Recommendations completed for an earlier profile version and were marked stale."
+            : payload.aiMeta?.isAiGenerated === false
+              ? "Career recommendations updated via deterministic rule-based fallback (Not AI-generated)."
+              : "Personalized career recommendations updated."
         );
         void refreshAiStatus(false);
       } catch (err) {
@@ -514,6 +514,11 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+      const capturedTargetId = resolveAuthoritativeTargetCareerId(sourceProfile);
+
       setComparisonLoading(true);
       setComparisonError(null);
 
@@ -537,13 +542,31 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("compare", req.requestId)) return;
 
-        await mergeAndSaveProfile((latest) => ({
-          ...latest,
-          discoveryOutputs: {
-            ...latest.discoveryOutputs,
-            comparisonAnalysis: payload,
-          },
-        }));
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage;
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                capturedTargetId,
+                true,
+                "Profile changed while comparison was generating."
+              )
+            : buildGenerationMetadata(latest, resolveAuthoritativeTargetCareerId(latest), false);
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              comparisonAnalysis: {
+                ...payload,
+                generationContext,
+              },
+            },
+          };
+        });
 
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
@@ -565,6 +588,27 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     [mergeAndSaveProfile]
   );
 
+  const setTargetCareer = useCallback(
+    async (careerId: string) => {
+      const track = getCareerTrackById(careerId);
+      if (!track) return;
+
+      await mergeAndSaveProfile((latest) => ({
+        ...latest,
+        careerState: {
+          ...latest.careerState,
+          targetCareerId: careerId,
+        },
+      }));
+
+      setSelectedSkillGapCareerId(careerId);
+      setSelectedRoadmapCareerId(careerId);
+      setSelectedLearnCareerId(careerId);
+      setStatusMessage(`Active Target Career set to "${track.title}".`);
+    },
+    [mergeAndSaveProfile]
+  );
+
   const pinTargetCareer = useCallback(
     async (careerId: string) => {
       const track = getCareerTrackById(careerId);
@@ -573,7 +617,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const isAlreadyPinned = profileRef.current.careerState.targetCareerId === careerId;
       const nextTarget = isAlreadyPinned ? null : careerId;
 
-      await mergeAndSaveProfile((latest) => ({
+      const saved = await mergeAndSaveProfile((latest) => ({
         ...latest,
         careerState: {
           ...latest.careerState,
@@ -581,18 +625,14 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         },
       }));
 
-      if (nextTarget) {
-        setSelectedSkillGapCareerId(nextTarget);
-        setSelectedRoadmapCareerId(nextTarget);
-        setSelectedLearnCareerId(nextTarget);
-      }
+      syncCareerSelectorsToProfile(saved);
       setStatusMessage(
         nextTarget
-          ? `Pinned "${track.title}" as your Primary Target Career.`
+          ? `Pinned "${track.title}" as your Active Target Career.`
           : `Unpinned "${track.title}" as target career.`
       );
     },
-    [mergeAndSaveProfile]
+    [mergeAndSaveProfile, syncCareerSelectorsToProfile]
   );
 
   const toggleShortlistCareer = useCallback(
@@ -666,6 +706,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+
       setSelectedSkillGapCareerId(careerId);
       setSkillGapLoading(true);
       setSkillGapError(null);
@@ -690,19 +734,35 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("skill-gaps", req.requestId)) return;
 
-        await mergeAndSaveProfile((latest) => ({
-          ...latest,
-          discoveryOutputs: {
-            ...latest.discoveryOutputs,
-            skillGapAnalyses: {
-              ...latest.discoveryOutputs.skillGapAnalyses,
-              [careerId]: {
-                ...payload.report,
-                aiMeta: payload.aiMeta ?? payload.report.aiMeta,
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage;
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                careerId,
+                true,
+                "Profile changed while skill-gap diagnostic was running."
+              )
+            : buildGenerationMetadata(latest, careerId, false);
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              skillGapAnalyses: {
+                ...latest.discoveryOutputs.skillGapAnalyses,
+                [careerId]: {
+                  ...payload.report,
+                  aiMeta: payload.aiMeta ?? payload.report.aiMeta,
+                  generationContext,
+                },
               },
             },
-          },
-        }));
+          };
+        });
 
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
@@ -733,6 +793,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+
       setSelectedRoadmapCareerId(careerId);
       setRoadmapLoading(true);
       setRoadmapError(null);
@@ -757,21 +821,45 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("roadmap", req.requestId)) return;
 
-        await mergeAndSaveProfile((latest) => ({
-          ...latest,
-          discoveryOutputs: {
-            ...latest.discoveryOutputs,
-            roadmaps: {
-              ...(latest.discoveryOutputs.roadmaps ?? {}),
-              [careerId]: payload,
+        let markedStaleMidFlight = false;
+
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage;
+          markedStaleMidFlight = changedMidFlight;
+
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                careerId,
+                true,
+                "Profile changed while roadmap was generating."
+              )
+            : buildGenerationMetadata(latest, careerId, false);
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              roadmaps: {
+                ...(latest.discoveryOutputs.roadmaps ?? {}),
+                [careerId]: {
+                  ...payload,
+                  generationContext,
+                },
+              },
             },
-          },
-        }));
+          };
+        });
 
         setStatusMessage(
-          payload.aiMeta?.isAiGenerated === false
-            ? `Roadmap for "${track.title}" built via rule-based fallback (Not AI-generated).`
-            : `Personalized roadmap updated for "${track.title}".`
+          markedStaleMidFlight
+            ? `Roadmap for "${track.title}" finished for an earlier profile version and was marked stale.`
+            : payload.aiMeta?.isAiGenerated === false
+              ? `Roadmap for "${track.title}" built via rule-based fallback (Not AI-generated).`
+              : `Personalized roadmap updated for "${track.title}".`
         );
       } catch (err) {
         if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("roadmap", req.requestId)) {
@@ -795,6 +883,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+
       setSelectedLearnCareerId(careerId);
       setLearningPlanLoading(true);
       setLearningPlanError(null);
@@ -819,16 +911,34 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("learn-plan", req.requestId)) return;
 
-        await mergeAndSaveProfile((latest) => ({
-          ...latest,
-          discoveryOutputs: {
-            ...latest.discoveryOutputs,
-            learningPlans: {
-              ...(latest.discoveryOutputs.learningPlans ?? {}),
-              [careerId]: payload,
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage;
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                careerId,
+                true,
+                "Profile changed while learning plan was generating."
+              )
+            : buildGenerationMetadata(latest, careerId, false);
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              learningPlans: {
+                ...(latest.discoveryOutputs.learningPlans ?? {}),
+                [careerId]: {
+                  ...payload,
+                  generationContext,
+                },
+              },
             },
-          },
-        }));
+          };
+        });
 
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
@@ -859,6 +969,9 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return false;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedTargetId = resolveAuthoritativeTargetCareerId(sourceProfile);
+
       setAgentLoading(true);
       setAgentError(null);
       setLastFailedAgentMessage(null);
@@ -895,25 +1008,42 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("agent", req.requestId)) return false;
 
-        const assistantTurn: CareerAgentTurn = {
-          id: `turn_${Date.now()}_a`,
-          role: "assistant",
-          content: payload.directAnswer,
-          timestamp: new Date().toISOString(),
-          structuredResponse: payload,
-        };
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            resolveAuthoritativeTargetCareerId(latest) !== capturedTargetId;
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                capturedTargetId,
+                true,
+                "Profile or target career changed while agent reply was generating."
+              )
+            : buildGenerationMetadata(latest, resolveAuthoritativeTargetCareerId(latest), false);
 
-        await mergeAndSaveProfile((latest) => ({
-          ...latest,
-          discoveryOutputs: {
-            ...latest.discoveryOutputs,
-            agentHistory: [
-              ...(latest.discoveryOutputs.agentHistory ?? []),
-              userTurn,
-              assistantTurn,
-            ].slice(-20),
-          },
-        }));
+          const assistantTurn: CareerAgentTurn = {
+            id: `turn_${Date.now()}_a`,
+            role: "assistant",
+            content: payload.directAnswer,
+            timestamp: new Date().toISOString(),
+            structuredResponse: {
+              ...payload,
+              generationContext,
+            },
+          };
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              agentHistory: [
+                ...(latest.discoveryOutputs.agentHistory ?? []),
+                userTurn,
+                assistantTurn,
+              ].slice(-20),
+            },
+          };
+        });
 
         return true;
       } catch (err) {
@@ -952,6 +1082,11 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       if (!req.started) return;
 
       const sourceProfile = profileRef.current;
+      const capturedVersion = sourceProfile.profileVersion ?? 1;
+      const capturedAcademicYear = sourceProfile.identity.academicYear;
+      const capturedStage = sourceProfile.careerStage;
+      const capturedTargetId = resolveAuthoritativeTargetCareerId(sourceProfile);
+
       setMultiAgentLoading(true);
       setMultiAgentError(null);
       setMultiAgentAllFailed(false);
@@ -979,9 +1114,60 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
         if (!inFlightRef.current.isCurrent("assessment", req.requestId)) return;
 
-        setMultiAgentRun(runData);
+        let markedStaleMidFlight = false;
+
+        await mergeAndSaveProfile((latest) => {
+          const changedMidFlight =
+            (latest.profileVersion ?? 1) !== capturedVersion ||
+            latest.identity.academicYear !== capturedAcademicYear ||
+            latest.careerStage !== capturedStage ||
+            resolveAuthoritativeTargetCareerId(latest) !== capturedTargetId;
+          markedStaleMidFlight = changedMidFlight;
+
+          const generationContext = changedMidFlight
+            ? buildGenerationMetadata(
+                sourceProfile,
+                capturedTargetId,
+                true,
+                "Profile or active target career changed while the 7-agent assessment was running."
+              )
+            : buildGenerationMetadata(
+                latest,
+                resolveAuthoritativeTargetCareerId(latest),
+                false
+              );
+
+          const stampedRun: MultiAgentAssessmentClientRun = {
+            ...runData,
+            profileVersion: runData.profileVersion ?? capturedVersion,
+            targetCareerId: runData.targetCareerId ?? capturedTargetId,
+            academicYear: runData.academicYear ?? capturedAcademicYear,
+            generationContext,
+            consolidatedReport: runData.consolidatedReport
+              ? {
+                  ...runData.consolidatedReport,
+                  profileVersion: runData.consolidatedReport.profileVersion ?? capturedVersion,
+                  targetCareerId: runData.consolidatedReport.targetCareerId ?? capturedTargetId,
+                  academicYear: runData.consolidatedReport.academicYear ?? capturedAcademicYear,
+                }
+              : undefined,
+          };
+
+          return {
+            ...latest,
+            discoveryOutputs: {
+              ...latest.discoveryOutputs,
+              multiAgentAssessment: stampedRun,
+            },
+          };
+        });
+
         const aiSummary = runData.aiSummary ?? runData.consolidatedReport?.aiSummary;
-        if (aiSummary?.completionStatus === "full-ai") {
+        if (markedStaleMidFlight) {
+          setStatusMessage(
+            "7-Agent Assessment completed for an earlier profile version and was marked stale. Re-run to align with your current profile."
+          );
+        } else if (aiSummary?.completionStatus === "full-ai") {
           setStatusMessage(
             `All 7 specialist agents completed with live AI (${aiSummary.modelsUsed.join(", ")}).`
           );
@@ -1010,7 +1196,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         }
       }
     },
-    [refreshAiStatus]
+    [mergeAndSaveProfile, refreshAiStatus]
   );
 
   const resetProfile = useCallback(async () => {
@@ -1039,12 +1225,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     setProfile(fresh);
     setHasSavedProfile(false);
     setWizardOpen(false);
-    setSelectedSkillGapCareerId(CAREER_CATALOG[0].id);
-    setSelectedRoadmapCareerId(CAREER_CATALOG[0].id);
-    setSelectedLearnCareerId(CAREER_CATALOG[0].id);
+    syncCareerSelectorsToProfile(fresh);
     setActiveView("overview");
     setStatusMessage("Local profile reset to defaults.");
-  }, [repo]);
+  }, [repo, syncCareerSelectorsToProfile]);
 
   const exportProfileJson = useCallback(async () => {
     setErrorMessage(null);
@@ -1056,15 +1240,23 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
   const importProfileJson = useCallback(
     async (rawJson: string) => {
       setErrorMessage(null);
+      inFlightRef.current.cancelAll();
       const imported = await repo.importJson(rawJson);
       profileRef.current = imported;
       setProfile(imported);
+      setMultiAgentRun(imported.discoveryOutputs.multiAgentAssessment ?? null);
       setHasSavedProfile(true);
       setWizardOpen(!imported.moduleProgress.discoverCompleted);
+      syncCareerSelectorsToProfile(imported);
       setStatusMessage("Profile JSON imported.");
       return imported;
     },
-    [repo]
+    [repo, syncCareerSelectorsToProfile]
+  );
+
+  const authoritativeTarget = useMemo(
+    () => resolveAuthoritativeTargetCareer(profile),
+    [profile]
   );
 
   const targetCareerTitle = useMemo(() => {
@@ -1093,6 +1285,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       comparisonLoading,
       comparisonError,
       generateComparison,
+      setTargetCareer,
       pinTargetCareer,
       toggleShortlistCareer,
       markCareerExplored,
@@ -1128,6 +1321,8 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       runMultiAgentAssessment,
       catalogCount: CAREER_CATALOG.length,
       targetCareerTitle,
+      authoritativeTargetCareerId: authoritativeTarget.careerId,
+      authoritativeTargetCareerTitle: authoritativeTarget.track.title,
       statusMessage,
       errorMessage,
       clearFeedback,
@@ -1153,6 +1348,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       comparisonLoading,
       comparisonError,
       generateComparison,
+      setTargetCareer,
       pinTargetCareer,
       toggleShortlistCareer,
       markCareerExplored,
@@ -1184,6 +1380,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       multiAgentAllFailed,
       runMultiAgentAssessment,
       targetCareerTitle,
+      authoritativeTarget,
       statusMessage,
       errorMessage,
       clearFeedback,

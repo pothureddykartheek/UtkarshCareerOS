@@ -23,6 +23,7 @@ import { getCareerTrackById } from "../data/careerCatalog.ts";
 import { GOVERNMENT_RECRUITMENT_CATALOG } from "../data/governmentRecruitmentCatalog.ts";
 import { CAREER_STAGE_LABELS } from "../domain/types.ts";
 import { generateNextBestActions, computeCareerReadinessScore } from "../domain/careerIntelligence.ts";
+import { checkOutputStaleness, formatAcademicYearLabel } from "../domain/profileSync.ts";
 
 export interface PersonalizedCareerReportModalProps {
   isOpen: boolean;
@@ -38,6 +39,7 @@ export function PersonalizedCareerReportModal({
     toggleShortlistCareer,
     pinTargetCareer,
     targetCareerTitle,
+    authoritativeTargetCareerTitle,
   } = useCareerOS();
 
   const recommendations = profile.discoveryOutputs.recommendations;
@@ -48,8 +50,14 @@ export function PersonalizedCareerReportModal({
 
   const stage = profile.careerStage || "undergraduate";
   const stageLabel = CAREER_STAGE_LABELS[stage];
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
   const readiness = computeCareerReadinessScore(profile);
   const actions = generateNextBestActions(profile);
+  const recStaleness = checkOutputStaleness(
+    profile.discoveryOutputs.recommendationMeta,
+    profile,
+    { fallbackDirty: profile.discoveryOutputs.profileDirtySinceLastRecommend }
+  );
 
   function handlePrintPdf() {
     window.print();
@@ -62,6 +70,7 @@ export function PersonalizedCareerReportModal({
       studentIdentity: {
         fullName: profile.identity.fullName,
         careerStage: stageLabel,
+        academicYear: academicYearLabel,
         degreeProgram: profile.identity.degreeProgram,
         branch: profile.identity.branch,
         weeklyHoursAvailable: profile.identity.weeklyHoursAvailable,
@@ -77,7 +86,7 @@ export function PersonalizedCareerReportModal({
         twelveMonthGoal: profile.discoveryTraits.twelveMonthGoal,
       },
       readinessScore: readiness.overallScore,
-      targetCareer: targetCareerTitle || "Not yet set",
+      targetCareer: authoritativeTargetCareerTitle || targetCareerTitle || "Not yet set",
       shortlistedCareers: profile.careerState.shortlistedCareerIds,
       topRecommendations: recommendations.map((rec: any) => {
         const trk = getCareerTrackById(rec.careerId);
@@ -165,7 +174,7 @@ export function PersonalizedCareerReportModal({
                 {profile.identity.fullName || "Aspiring Career Explorer"}
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 print:text-gray-700">
-                Stage: <strong className="text-white print:text-black">{stageLabel}</strong> ·{" "}
+                Stage: <strong className="text-white print:text-black">{stageLabel}</strong> ({academicYearLabel}) ·{" "}
                 {profile.identity.degreeProgram} ({profile.identity.branch}) · Weekly Budget:{" "}
                 <span className="font-mono">{profile.identity.weeklyHoursAvailable} hrs/wk</span>
               </p>
@@ -179,7 +188,7 @@ export function PersonalizedCareerReportModal({
                 {readiness.overallScore}/100
               </div>
               <div className="text-[10px] text-emerald-400 print:text-green-800 font-medium">
-                {targetCareerTitle ? `Target: ${targetCareerTitle}` : "Target Unset"}
+                Target: {authoritativeTargetCareerTitle}
               </div>
             </div>
           </div>
@@ -239,6 +248,12 @@ export function PersonalizedCareerReportModal({
             <Award className="w-4 h-4 text-[#3B82F6]" />
             <span>Top Multi-Sector Career Matches</span>
           </h2>
+
+          {recStaleness.isStale && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200 print:bg-amber-50 print:text-amber-900">
+              <strong>Note:</strong> {recStaleness.reason || "Profile changed since these recommendations were generated."} Close this modal and click Refresh Matches to regenerate.
+            </div>
+          )}
 
           <div className="space-y-4">
             {recommendations.length === 0 ? (

@@ -1,5 +1,5 @@
-import type { AiExecutionMetadata, AiExecutionSource } from "../../src/domain/aiTypes.ts";
-import type { CareerStage } from "../../src/domain/types.ts";
+import type { AiExecutionMetadata, AiExecutionSource, GenerationMetadata } from "../../src/domain/aiTypes.ts";
+import type { AcademicYear, CareerStage } from "../../src/domain/types.ts";
 
 export type AgentId =
   | "profile-analyst"
@@ -124,8 +124,13 @@ export interface ActionPlannerResult {
 export interface ConsolidatedCareerReport {
   assessmentId: string;
   profileId: string;
+  profileVersion?: number;
+  targetCareerId?: string | null;
+  targetCareerTitle?: string | null;
+  academicYear?: AcademicYear;
   careerStage: CareerStage;
   generatedAt: string;
+  generationContext?: GenerationMetadata;
   sections: {
     1: { title: "Executive Career Summary"; content: string };
     2: { title: "Student Profile Analysis"; data: ProfileAnalystResult | null };
@@ -153,6 +158,10 @@ export interface ConsolidatedCareerReport {
 export interface MultiAgentExecutionRun {
   assessmentId: string;
   profileId: string;
+  profileVersion?: number;
+  targetCareerId?: string | null;
+  targetCareerTitle?: string | null;
+  academicYear?: AcademicYear;
   careerStage: CareerStage;
   status: "running" | "completed" | "failed";
   stages: Record<
@@ -165,6 +174,7 @@ export interface MultiAgentExecutionRun {
   >;
   consolidatedReport?: ConsolidatedCareerReport;
   aiSummary?: AssessmentAiSummary;
+  generationContext?: GenerationMetadata;
   startedAt: string;
   completedAt?: string;
 }

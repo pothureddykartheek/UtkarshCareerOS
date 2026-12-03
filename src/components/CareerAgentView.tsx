@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { AlertTriangle, Bot, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { getCareerTrackById } from "../data/careerCatalog.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { AiProvenanceBanner, CuratedResourceList } from "./AiProvenanceBanner.tsx";
 
 const STARTER_QUESTIONS = [
@@ -13,6 +14,7 @@ const STARTER_QUESTIONS = [
 export function CareerAgentView() {
   const {
     profile,
+    authoritativeTargetCareerTitle,
     agentLoading,
     agentError,
     lastFailedAgentMessage,
@@ -73,8 +75,9 @@ export function CareerAgentView() {
               Ask CareerOS About Your Path
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Every reply is validated against strict JSON schemas and resolves learning resources
-              and opportunities exclusively from the CareerOS curated catalog.
+              Grounded in <span className="text-slate-200 font-medium">{formatAcademicYearLabel(profile.identity.academicYear)}</span> ·{" "}
+              Active target <span className="text-slate-200 font-medium">{authoritativeTargetCareerTitle}</span> ·{" "}
+              {profile.identity.weeklyHoursAvailable} hrs/wk. Every reply resolves resources exclusively from the CareerOS curated catalog.
             </p>
           </div>
 

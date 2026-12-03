@@ -26,6 +26,7 @@ import {
   generateNextBestActions,
 } from "../domain/careerIntelligence.ts";
 import { CAREER_CATALOG, getCareerTrackById } from "../data/careerCatalog.ts";
+import { checkOutputStaleness, formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { AiProviderStatusBadge } from "./AiProvenanceBanner.tsx";
 
 export function CareerIntelligenceView() {
@@ -33,7 +34,9 @@ export function CareerIntelligenceView() {
     profile,
     saveProfile,
     setActiveView,
-    pinTargetCareer,
+    setTargetCareer,
+    authoritativeTargetCareerId,
+    authoritativeTargetCareerTitle,
     aiStatus,
     aiStatusLoading,
     refreshAiStatus,
@@ -57,7 +60,13 @@ export function CareerIntelligenceView() {
     return graphData.nodes.find((n) => n.id === selectedNodeId) ?? graphData.nodes[0];
   }, [graphData, selectedNodeId]);
 
-  const targetCareer = getCareerTrackById(readinessReport.targetCareerId) ?? CAREER_CATALOG[0];
+  const targetCareer = getCareerTrackById(authoritativeTargetCareerId) ?? CAREER_CATALOG[0];
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
+  const assessmentStaleness = checkOutputStaleness(multiAgentRun?.generationContext, profile, {
+    expectedCareerId: authoritativeTargetCareerId,
+    requireTargetMatch: true,
+    requireProfileVersionMatch: true,
+  });
 
   async function handleToggleAction(actionId: string, currentCompleted: boolean) {
     const existingIds = new Set(profile.discoveryOutputs.completedActionIds ?? []);
@@ -128,7 +137,7 @@ export function CareerIntelligenceView() {
               Readiness & Connected Career Graph
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Deterministic progress modeling linking your skills, roadmap milestones, learning activities, and projects around <span className="text-white font-medium">{targetCareer.title}</span>.
+              Deterministic progress modeling linking your skills, roadmap milestones, learning activities, and projects around <span className="text-white font-medium">{authoritativeTargetCareerTitle}</span> ({academicYearLabel}).
             </p>
           </div>
 
@@ -227,13 +236,18 @@ export function CareerIntelligenceView() {
           <button
             type="button"
             onClick={() => setActiveTab("multi-agent")}
-            className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+            className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-2 ${
               activeTab === "multi-agent"
                 ? "bg-[#176B50] text-white"
                 : "text-slate-400 hover:text-white hover:bg-slate-800/60"
             }`}
           >
-            Multi-Agent AI Assessment
+            <span>Multi-Agent AI Assessment</span>
+            {multiAgentRun && assessmentStaleness.isStale && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 text-[10px] font-semibold">
+                Outdated
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -331,7 +345,7 @@ export function CareerIntelligenceView() {
                 <select
                   value={targetCareer.id}
                   onChange={async (e) => {
-                    await pinTargetCareer(e.target.value);
+                    await setTargetCareer(e.target.value);
                   }}
                   className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-700 bg-[#0B1221] text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#3B82F6]"
                 >
@@ -680,6 +694,30 @@ export function CareerIntelligenceView() {
 
                 return (
                   <>
+                    {assessmentStaleness.isStale && (
+                      <div
+                        role="status"
+                        className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <span>
+                            {assessmentStaleness.reason ||
+                              "Student profile or active target career changed since this 7-agent assessment ran."}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void runMultiAgentAssessment()}
+                          disabled={multiAgentLoading}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 hover:bg-amber-500/30 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Re-run 7-Agent Assessment</span>
+                        </button>
+                      </div>
+                    )}
+
                     {/* Assessment Provenance Banner */}
                     {summary && (
                       <div

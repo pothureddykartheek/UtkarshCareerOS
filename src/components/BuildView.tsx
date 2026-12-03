@@ -2,13 +2,20 @@ import { useState } from "react";
 import { FolderKanban, Plus, ExternalLink, CheckCircle2, GitBranch, Github, Trash2, Edit3 } from "lucide-react";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
 import { getCareerTrackById } from "../data/careerCatalog.ts";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 import type { ProjectItem } from "../domain/types.ts";
 
 export function BuildView() {
-  const { profile, saveProfile, targetCareerTitle } = useCareerOS();
+  const {
+    profile,
+    saveProfile,
+    authoritativeTargetCareerId,
+    authoritativeTargetCareerTitle,
+  } = useCareerOS();
 
   const projects = profile.discoveryOutputs.projects || [];
-  const targetTrack = getCareerTrackById(profile.careerState.targetCareerId);
+  const targetTrack = getCareerTrackById(authoritativeTargetCareerId);
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const [isAdding, setIsAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -123,9 +130,9 @@ export function BuildView() {
           </div>
           <h1 className="text-2xl font-bold text-white mt-1">Build & Showcase</h1>
           <p className="text-sm text-slate-400">
-            {targetCareerTitle
-              ? `Tailored project portfolio ideas for your target career: ${targetCareerTitle}.`
-              : "Select a target career in Discover to generate hyper-targeted portfolio projects."}
+            Tailored project portfolio ideas for{" "}
+            <span className="text-slate-200 font-medium">{authoritativeTargetCareerTitle}</span> ·{" "}
+            <span className="text-slate-200 font-medium">{academicYearLabel}</span>.
           </p>
         </div>
 

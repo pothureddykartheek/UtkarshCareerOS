@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Columns3, LayoutGrid, Pin, RefreshCw, Sparkles, T
 import { CAREER_CATALOG, CAREER_DOMAIN_LABELS, getCareerTrackById } from "../data/careerCatalog.ts";
 import type { CareerTrack } from "../domain/types.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
+import { checkOutputStaleness, formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { AiProvenanceBanner, CuratedResourceList } from "./AiProvenanceBanner.tsx";
 
 export function ComparePaths() {
@@ -133,7 +134,10 @@ export function ComparePaths() {
       mono: true,
     },
     {
-      label: "First-Year Project Idea",
+      label:
+        profile.careerStage === "undergraduate" && profile.identity.academicYear === "1st-year"
+          ? "First-Year Project Idea"
+          : `${formatAcademicYearLabel(profile.identity.academicYear)} Starter Project`,
       render: (t) => t.firstYearProjects[0] ?? "Portfolio starter project",
     },
     {
@@ -393,6 +397,35 @@ export function ComparePaths() {
 
         {!comparisonLoading && profile.discoveryOutputs.comparisonAnalysis && (
           <div className="space-y-4">
+            {(() => {
+              const compStaleness = checkOutputStaleness(
+                profile.discoveryOutputs.comparisonAnalysis.generationContext,
+                profile
+              );
+              if (!compStaleness.isStale) return null;
+              return (
+                <div
+                  role="status"
+                  className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {compStaleness.reason ||
+                        "Profile updated since this comparison was generated."}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => generateComparison(shortlistedTracks.map((t) => t.id))}
+                    disabled={comparisonLoading}
+                    className="px-3 py-1 rounded-md border border-amber-400/40 bg-amber-500/20 hover:bg-amber-500/30 font-medium text-white cursor-pointer"
+                  >
+                    Regenerate Comparison
+                  </button>
+                </div>
+              );
+            })()}
             <AiProvenanceBanner
               aiMeta={profile.discoveryOutputs.comparisonAnalysis.aiMeta}
               onRetry={() => generateComparison(shortlistedTracks.map((t) => t.id))}

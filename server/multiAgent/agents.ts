@@ -19,6 +19,11 @@ import {
   parseJsonObject,
 } from "../aiSchemas.ts";
 import type { ProviderTestOverrides } from "../discoverService.ts";
+import { scoreTrackDeterministically } from "../ruleBasedFallbacks.ts";
+import {
+  formatAcademicYearLabel,
+  resolveAuthoritativeTargetCareer,
+} from "../../src/domain/profileSync.ts";
 import type {
   ActionPlannerResult,
   AgentId,
@@ -88,8 +93,16 @@ function asCleanStrings(raw: unknown, maxItems: number): string[] {
 }
 
 function summarizeProfileForAgent(profile: StudentProfile) {
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
   return {
+    profileVersion: profile.profileVersion ?? 1,
     careerStage: profile.careerStage,
+    academicYear: profile.identity.academicYear,
+    activeTargetCareer: {
+      careerId: activeTarget.careerId,
+      title: activeTarget.track.title,
+      isPinned: activeTarget.isPinned,
+    },
     stageData: profile.stageData,
     identity: profile.identity,
     discoveryTraits: profile.discoveryTraits,
@@ -389,13 +402,19 @@ export async function runCareerStrategist(
     requiredQualifications: t.requiredQualifications ?? [],
   }));
 
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
+  const pinnedRule = activeTarget.isPinned
+    ? `3. Student has pinned "${activeTarget.track.title}" (careerId: "${activeTarget.careerId}") as their active target career. Always include "${activeTarget.careerId}" in \`rankedCareers\` and evaluate its fit honestly alongside top alternatives.`
+    : "3. Rank based strictly on multi-sector alignment with the student's interests, subjects, and skills.";
+
   const execution = await executeStructuredGeminiWithFallback<CareerStrategistResult>({
     featureName: "agent-career-strategist",
     prompt: [
       "Rank 4 best-fit canonical careers from the CareerOS catalog using BOTH the student profile and the upstream Profile Analyst findings.",
       "STRICT RULES:",
       "1. `careerId` MUST be an exact `id` from CANONICAL_CAREER_TRACKS below. Never invent IDs.",
-      "2. Explain trade-offs honestly and align rankings with stated subjects, strengths, hours, and goals.",
+      "2. Explain trade-offs honestly and align rankings with stated subjects, strengths, academic year, hours, and goals.",
+      pinnedRule,
       "",
       "UPSTREAM PROFILE ANALYST OUTPUT:",
       JSON.stringify(analystResult, null, 2),
@@ -411,14 +430,33 @@ export async function runCareerStrategist(
     responseSchema: CAREER_STRATEGIST_SCHEMA,
     validateAndParse: parseCareerStrategistResponse,
     buildRuleBasedFallback: () => {
-      const tracks = CAREER_CATALOG.slice(0, 4);
+      const scored = ALL_CAREER_TRACKS.map((track) => ({
+        track,
+        ...scoreTrackDeterministically(track, profile),
+      })).sort((a, b) => b.score - a.score);
+
+      const selected = scored.slice(0, 4);
+      if (
+        activeTarget.isPinned &&
+        !selected.some((item) => item.track.id === activeTarget.careerId)
+      ) {
+        const pinnedEntry = scored.find((item) => item.track.id === activeTarget.careerId);
+        if (pinnedEntry) {
+          selected[selected.length - 1] = pinnedEntry;
+        }
+      }
+
       return {
-        rankedCareers: tracks.map((track, idx) => ({
+        rankedCareers: selected.map(({ track, score, reasons }) => ({
           careerId: track.id,
           title: track.title,
-          sector: track.sector || "Multi-Sector",
-          matchScore: Math.max(70, 92 - idx * 6),
-          fitExplanation: `Deterministic fallback alignment based on ${profile.discoveryTraits.favoriteSubjects[0] || "your profile"}.`,
+          sector: track.sector || CAREER_DOMAIN_LABELS[track.domain] || "Multi-Sector",
+          matchScore: score,
+          fitExplanation: `${reasons[0] ?? `Aligned with your ${profile.discoveryTraits.favoriteSubjects[0] || "stated interests"}.`}${
+            activeTarget.isPinned && track.id === activeTarget.careerId
+              ? " (Active Pinned Target Career)."
+              : ""
+          }`,
           requiredQualifications: track.requiredQualifications || [
             "Bachelor's degree or equivalent foundation",
           ],
@@ -426,7 +464,9 @@ export async function runCareerStrategist(
           alternatives: track.alternativeCareers || [],
         })),
         methodologyNote:
-          "Deterministic fallback evaluation based on academic background and stated interests (Not AI-generated).",
+          `Deterministic multi-sector fallback evaluation for ${formatAcademicYearLabel(
+            profile.identity.academicYear
+          )} profile (Not AI-generated).`,
       };
     },
     ...overrides,
@@ -552,13 +592,17 @@ export async function runRoadmapArchitect(
   overrides?: ProviderTestOverrides
 ): Promise<AgentResponseEnvelope<RoadmapArchitectResult>> {
   const startedAt = Date.now();
-  const topCareer = strategistResult.rankedCareers[0]?.title || "Target Career Path";
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
+  const topCareer = activeTarget.isPinned
+    ? activeTarget.track.title
+    : strategistResult.rankedCareers[0]?.title || activeTarget.track.title;
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const execution = await executeStructuredGeminiWithFallback<RoadmapArchitectResult>({
     featureName: "agent-roadmap-architect",
     prompt: [
-      `Design a realistic short-, medium-, and long-term roadmap for "${topCareer}" tailored to ${profile.identity.weeklyHoursAvailable} hours/week and the student's ${profile.careerStage} stage.`,
-      "Each horizon must include concrete measurable milestones with verifiable completion criteria.",
+      `Design a realistic short-, medium-, and long-term roadmap for the student's active target career "${topCareer}" tailored to ${profile.identity.weeklyHoursAvailable} hours/week, stage "${profile.careerStage}", and academic year "${yearLabel}".`,
+      "Each horizon must include concrete measurable milestones with verifiable completion criteria appropriate for their current academic year (never emit 1st-year guidance for a 2nd/3rd/4th-year learner).",
       "",
       "UPSTREAM CAREER STRATEGIST OUTPUT:",
       JSON.stringify(strategistResult, null, 2),
@@ -567,7 +611,7 @@ export async function runRoadmapArchitect(
       JSON.stringify(summarizeProfileForAgent(profile), null, 2),
     ].join("\n"),
     systemInstruction:
-      "You are the Roadmap Architect specialist agent in Utkarsh CareerOS. Return strict JSON calibrated to weekly available study hours.",
+      "You are the Roadmap Architect specialist agent in Utkarsh CareerOS. Return strict JSON calibrated to weekly available study hours and academic year.",
     responseSchema: ROADMAP_ARCHITECT_SCHEMA,
     validateAndParse: parseRoadmapArchitectResponse,
     buildRuleBasedFallback: () => ({
@@ -575,12 +619,12 @@ export async function runRoadmapArchitect(
         timeframe: "Months 1 - 3",
         milestones: [
           {
-            title: `Foundation Building for ${topCareer}`,
-            criteria: "Complete core concepts and starter exercises",
+            title: `${yearLabel} Core Foundations for ${topCareer}`,
+            criteria: `Complete core concepts and starter exercises for ${topCareer}`,
           },
           {
             title: "Skill Baseline Audit",
-            criteria: "Validate fundamental competencies against benchmark",
+            criteria: `Validate ${topCareer} fundamental competencies against benchmark`,
           },
         ],
       },
@@ -588,8 +632,8 @@ export async function runRoadmapArchitect(
         timeframe: "Months 4 - 6",
         milestones: [
           {
-            title: "Capstone Project Development",
-            criteria: "Build and document 2 portfolio projects",
+            title: `${topCareer} Capstone Project Development`,
+            criteria: "Build and document 2 portfolio projects aligned with internships",
           },
         ],
       },
@@ -597,12 +641,15 @@ export async function runRoadmapArchitect(
         timeframe: "Months 7 - 12",
         milestones: [
           {
-            title: "Interview & Application Readiness",
+            title: `Interview & Application Readiness (${topCareer})`,
             criteria: "Complete mock interviews and submit targeted applications",
           },
         ],
       },
-      dependencies: ["Completed discovery baseline", "Consistent weekly time allocation"],
+      dependencies: [
+        `Active target: ${topCareer}`,
+        `${yearLabel} academic schedule · ${profile.identity.weeklyHoursAvailable} hrs/wk`,
+      ],
     }),
     ...overrides,
   });
@@ -613,7 +660,10 @@ export async function runRoadmapArchitect(
     execution.data,
     execution.aiMeta,
     Date.now() - startedAt,
-    ["Upstream Career Strategist ranking", `Weekly budget: ${profile.identity.weeklyHoursAvailable} hrs/wk`]
+    [
+      `Target career: ${topCareer}`,
+      `Academic year: ${yearLabel} · Weekly budget: ${profile.identity.weeklyHoursAvailable} hrs/wk`,
+    ]
   );
 }
 
@@ -695,10 +745,12 @@ export async function runSkillCoach(
   overrides?: ProviderTestOverrides
 ): Promise<AgentResponseEnvelope<SkillCoachResult>> {
   const startedAt = Date.now();
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
   const execution = await executeStructuredGeminiWithFallback<SkillCoachResult>({
     featureName: "agent-skill-coach",
     prompt: [
-      "Audit the student's current skills against the upstream Roadmap Architect milestones.",
+      `Audit the student's current skills against the active target career "${activeTarget.track.title}" (${yearLabel}) and the upstream Roadmap Architect milestones.`,
       "Produce an honest currentVsRequired table, top prioritySkills to close next, a step-by-step learningSequence, and concrete portfolio project ideas.",
       "",
       "UPSTREAM ROADMAP ARCHITECT OUTPUT:",
@@ -712,24 +764,32 @@ export async function runSkillCoach(
     responseSchema: SKILL_COACH_SCHEMA,
     validateAndParse: parseSkillCoachResponse,
     buildRuleBasedFallback: () => {
-      const skills = profile.currentSkills;
-      const priority = skills
-        .filter((s) => s.proficiency === "none" || s.proficiency === "beginner")
-        .map((s) => s.name)
+      const skillMap = new Map(profile.currentSkills.map((s) => [s.skillId, s.proficiency]));
+      const targetSkills = activeTarget.track.coreSkills;
+      const priority = targetSkills
+        .filter((req) => (skillMap.get(req.skillId) ?? "none") !== "intermediate")
+        .map((req) => req.name)
         .slice(0, 3);
       return {
-        currentVsRequired: skills.map((s) => ({
+        currentVsRequired: profile.currentSkills.map((s) => ({
           skillName: s.name,
           currentLevel: s.proficiency,
           targetLevel: s.proficiency === "intermediate" ? "advanced" : "intermediate",
           gap: s.proficiency !== "intermediate",
         })),
-        prioritySkills: priority.length > 0 ? priority : ["Core Fundamentals"],
-        learningSequence: ["Core Fundamentals", "Guided Practice Labs", "Portfolio Capstone"],
-        recommendedProjects: [
-          "Full-stack CRUD application with clean documentation",
-          "Automated problem-solving CLI or analytics tool",
+        prioritySkills: priority.length > 0 ? priority : [targetSkills[0]?.name ?? "Core Fundamentals"],
+        learningSequence: [
+          `${activeTarget.track.title} Foundations (${yearLabel})`,
+          "Guided Practice Labs",
+          `${activeTarget.track.title} Portfolio Capstone`,
         ],
+        recommendedProjects:
+          activeTarget.track.firstYearProjects.length > 0
+            ? activeTarget.track.firstYearProjects.slice(0, 2)
+            : [
+                `${activeTarget.track.title} starter application with clean documentation`,
+                "Automated problem-solving CLI or analytics tool",
+              ],
       };
     },
     ...overrides,
@@ -741,7 +801,10 @@ export async function runSkillCoach(
     execution.data,
     execution.aiMeta,
     Date.now() - startedAt,
-    ["Upstream Roadmap Architect milestones", "Student baseline skills matrix"]
+    [
+      `Target track: ${activeTarget.track.title}`,
+      "Upstream Roadmap Architect milestones & baseline skills matrix",
+    ]
   );
 }
 
@@ -947,12 +1010,16 @@ export async function runIdentityCoach(
   overrides?: ProviderTestOverrides
 ): Promise<AgentResponseEnvelope<IdentityCoachResult>> {
   const startedAt = Date.now();
-  const topCareer = strategistResult.rankedCareers[0]?.title || "Technology & Strategy Professional";
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
+  const topCareer = activeTarget.isPinned
+    ? activeTarget.track.title
+    : strategistResult.rankedCareers[0]?.title || activeTarget.track.title;
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const execution = await executeStructuredGeminiWithFallback<IdentityCoachResult>({
     featureName: "agent-identity-coach",
     prompt: [
-      `Craft honest resume, LinkedIn, portfolio, and interview preparation guidance aligned with "${topCareer}" and the user's real background.`,
+      `Craft honest resume, LinkedIn, portfolio, and interview preparation guidance aligned with the active target career "${topCareer}" and the user's real ${yearLabel} background.`,
       "Never fabricate past internships, metrics, or work experience not present in the profile.",
       "",
       "UPSTREAM CAREER STRATEGIST OUTPUT:",
@@ -966,17 +1033,17 @@ export async function runIdentityCoach(
     responseSchema: IDENTITY_COACH_SCHEMA,
     validateAndParse: parseIdentityCoachResponse,
     buildRuleBasedFallback: () => ({
-      professionalIntroduction: `${profile.identity.degreeProgram} student in ${profile.identity.branch} building skills toward ${topCareer}.`,
+      professionalIntroduction: `${yearLabel} ${profile.identity.degreeProgram} student in ${profile.identity.branch} building skills toward ${topCareer}.`,
       resumeRecommendations: [
-        "Highlight academic projects, core skills, and measurable deliverables honestly.",
+        `Highlight academic projects, core skills, and measurable deliverables aligned with ${topCareer}.`,
         "Place technical skills and GitHub/portfolio links clearly near the top.",
       ],
-      linkedInHeadline: `Aspiring ${topCareer} | ${profile.identity.degreeProgram} (${profile.identity.academicYear})`,
+      linkedInHeadline: `Aspiring ${topCareer} | ${yearLabel} ${profile.identity.degreeProgram} (${profile.identity.branch})`,
       portfolioRecommendations: [
-        "Publish clean source repositories with README setup instructions and screenshots.",
+        `Publish clean ${topCareer} repositories with README setup instructions and screenshots.`,
       ],
       interviewPriorities: [
-        "Practice behavioral STAR stories and core domain fundamentals.",
+        `Practice behavioral STAR stories and core fundamentals for ${topCareer}.`,
       ],
     }),
     ...overrides,
@@ -988,7 +1055,7 @@ export async function runIdentityCoach(
     execution.data,
     execution.aiMeta,
     Date.now() - startedAt,
-    ["Upstream Career Strategist target direction"]
+    [`Active target direction: ${topCareer} (${yearLabel})`]
   );
 }
 
@@ -1083,16 +1150,23 @@ export async function runActionPlanner(
 ): Promise<AgentResponseEnvelope<ActionPlannerResult>> {
   const startedAt = Date.now();
   const hours = profile.identity.weeklyHoursAvailable;
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
+  const targetTitle = activeTarget.isPinned
+    ? activeTarget.track.title
+    : strategist.rankedCareers[0]?.title || activeTarget.track.title;
 
   const execution = await executeStructuredGeminiWithFallback<ActionPlannerResult>({
     featureName: "agent-action-planner",
     prompt: [
-      `Synthesize an actionable first-week plan, monthly priorities, and 2-4 week task cadence fitting strictly within ${hours} hours/week.`,
+      `Synthesize an actionable first-week plan, monthly priorities, and 2-4 week task cadence for target career "${targetTitle}" (${formatAcademicYearLabel(
+        profile.identity.academicYear
+      )}) fitting strictly within ${hours} hours/week.`,
       "Ground tasks in the upstream Analyst, Strategist, Roadmap, and Skill Coach outputs.",
       "",
       "UPSTREAM CONTEXT:",
       JSON.stringify(
         {
+          activeTargetCareer: targetTitle,
           analystSummary: analyst.profileSummary,
           topCareers: strategist.rankedCareers.slice(0, 2).map((c) => c.title),
           shortTermRoadmap: roadmap.shortTerm,
@@ -1106,6 +1180,7 @@ export async function runActionPlanner(
       "STUDENT WEEKLY BUDGET & GOAL:",
       JSON.stringify(
         {
+          academicYear: profile.identity.academicYear,
           weeklyHoursAvailable: hours,
           twelveMonthGoal: profile.discoveryTraits.twelveMonthGoal,
         },
@@ -1120,7 +1195,7 @@ export async function runActionPlanner(
     buildRuleBasedFallback: () => ({
       firstWeekPlan: [
         {
-          task: `Review target career path: ${strategist.rankedCareers[0]?.title || "Primary Track"}`,
+          task: `Review target career path: ${targetTitle}`,
           priority: "high",
           timeCommitment: `${Math.max(1, Math.round(hours * 0.3))} hrs`,
         },

@@ -1,4 +1,8 @@
 import type { StudentProfile } from "../../src/domain/types.ts";
+import {
+  buildGenerationMetadata,
+  resolveAuthoritativeTargetCareer,
+} from "../../src/domain/profileSync.ts";
 import type { ProviderTestOverrides } from "../discoverService.ts";
 import { redactSensitiveText } from "../geminiClient.ts";
 import type {
@@ -80,11 +84,17 @@ export async function executeMultiAgentAssessment(
     };
   };
 
+  const authTarget = resolveAuthoritativeTargetCareer(profile);
   const run: MultiAgentExecutionRun = {
     assessmentId,
     profileId: profile.id,
+    profileVersion: profile.profileVersion ?? 1,
+    targetCareerId: authTarget.careerId,
+    targetCareerTitle: authTarget.track.title,
+    academicYear: profile.identity.academicYear,
     careerStage: profile.careerStage,
     status: "running",
+    generationContext: buildGenerationMetadata(profile, authTarget.careerId),
     startedAt,
     stages: {
       1: { stageNumber: 1, status: "running", agents: {} },

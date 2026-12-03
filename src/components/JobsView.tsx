@@ -2,13 +2,20 @@ import { useState } from "react";
 import { Briefcase, Plus, ExternalLink, Building2, MapPin, Calendar, Trash2, CheckCircle2 } from "lucide-react";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
 import { getCareerTrackById } from "../data/careerCatalog.ts";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 import type { JobApplicationItem } from "../domain/types.ts";
 
 export function JobsView() {
-  const { profile, saveProfile, targetCareerTitle } = useCareerOS();
+  const {
+    profile,
+    saveProfile,
+    authoritativeTargetCareerId,
+    authoritativeTargetCareerTitle,
+  } = useCareerOS();
 
   const applications = profile.discoveryOutputs.jobApplications || [];
-  const targetTrack = getCareerTrackById(profile.careerState.targetCareerId);
+  const targetTrack = getCareerTrackById(authoritativeTargetCareerId);
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const [isAdding, setIsAdding] = useState(false);
   const [jobTitle, setJobTitle] = useState("");
@@ -107,9 +114,9 @@ export function JobsView() {
           </div>
           <h1 className="text-2xl font-bold text-white mt-1">Internships & Jobs Tracker</h1>
           <p className="text-sm text-slate-400">
-            {targetCareerTitle
-              ? `Career-based job matches and application pipeline for ${targetCareerTitle}.`
-              : "Set a target career in Discover to view personalized job and internship matches."}
+            Career-based job matches and application pipeline for{" "}
+            <span className="text-slate-200 font-medium">{authoritativeTargetCareerTitle}</span> ·{" "}
+            <span className="text-slate-200 font-medium">{academicYearLabel}</span>.
           </p>
         </div>
 

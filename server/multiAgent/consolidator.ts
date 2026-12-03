@@ -15,6 +15,11 @@ import type {
   ConsolidatedCareerReport,
 } from "./types.ts";
 import { computeCareerReadinessScore } from "../../src/domain/careerIntelligence.ts";
+import {
+  buildGenerationMetadata,
+  formatAcademicYearLabel,
+  resolveAuthoritativeTargetCareer,
+} from "../../src/domain/profileSync.ts";
 
 export function consolidateCareerReport(
   assessmentId: string,
@@ -30,7 +35,12 @@ export function consolidateCareerReport(
   }
 ): ConsolidatedCareerReport {
   const readiness = computeCareerReadinessScore(profile);
-  const topCareer = agentResults.strategist.result?.rankedCareers[0]?.title || "Target Career Path";
+  const authTarget = resolveAuthoritativeTargetCareer(profile);
+  const strategistTopTitle = agentResults.strategist.result?.rankedCareers[0]?.title ?? null;
+  const primaryDirection = authTarget.isPinned
+    ? authTarget.track.title
+    : strategistTopTitle || authTarget.track.title;
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const orderedEntries: Array<[AgentId, AgentResponseEnvelope<any>]> = [
     ["profile-analyst", agentResults.analyst],
@@ -128,11 +138,23 @@ export function consolidateCareerReport(
         ? `${aiGeneratedCount}/7 agents executed via AI (${aiSummary.modelsUsed.join(", ")}); ${fallbackCount + failedCount} agent(s) used rule-based fallback or encountered errors.`
         : "All AI providers were unavailable; report sections are deterministic rule-based guidance (Not AI-generated).";
 
+  const alternativeNote =
+    authTarget.isPinned &&
+    strategistTopTitle &&
+    strategistTopTitle !== authTarget.track.title
+      ? ` Top discovery match: ${strategistTopTitle}.`
+      : "";
+
   return {
     assessmentId,
     profileId: profile.id,
+    profileVersion: profile.profileVersion ?? 1,
+    targetCareerId: authTarget.careerId,
+    targetCareerTitle: authTarget.track.title,
+    academicYear: profile.identity.academicYear,
     careerStage: profile.careerStage,
     generatedAt: new Date().toISOString(),
+    generationContext: buildGenerationMetadata(profile, authTarget.careerId),
     agentStatuses: {
       "profile-analyst": agentResults.analyst.status,
       "career-strategist": agentResults.strategist.status,
@@ -147,7 +169,9 @@ export function consolidateCareerReport(
     sections: {
       1: {
         title: "Executive Career Summary",
-        content: `Comprehensive multi-agent intelligence assessment for ${profile.identity.fullName || "Student"} (${profile.identity.degreeProgram}, ${profile.identity.academicYear}). Primary recommended direction: ${topCareer}. Readiness score stands at ${readiness.overallScore}%. ${executionModeNote}`,
+        content: `Comprehensive multi-agent intelligence assessment for ${
+          profile.identity.fullName || "Student"
+        } (${profile.identity.degreeProgram}, ${yearLabel}). Active target career: ${primaryDirection}.${alternativeNote} Readiness score for ${readiness.targetCareerTitle} stands at ${readiness.overallScore}%. ${executionModeNote}`,
       },
       2: {
         title: "Student Profile Analysis",

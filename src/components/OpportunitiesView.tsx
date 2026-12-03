@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { OPPORTUNITIES_CATALOG } from "../data/opportunitiesCatalog.ts";
 import {
   filterOpportunities,
@@ -37,7 +38,12 @@ const CATEGORY_OPTIONS: Array<{ value: "all" | OpportunityCategory; label: strin
 ];
 
 export function OpportunitiesView() {
-  const { profile, saveProfile, setActiveView } = useCareerOS();
+  const {
+    profile,
+    saveProfile,
+    setActiveView,
+    authoritativeTargetCareerTitle,
+  } = useCareerOS();
 
   const [catalog, setCatalog] = useState<readonly OpportunityRecord[]>(OPPORTUNITIES_CATALOG);
   const [statusFilter, setStatusFilter] = useState<"all" | OpportunityVerificationStatus>("all");
@@ -392,7 +398,8 @@ export function OpportunitiesView() {
           </div>
           <h1 className="text-2xl font-bold text-white mt-1">Discover Opportunities</h1>
           <p className="text-sm text-slate-400">
-            Strictly separates verified direct opportunity pages from unverified portal directories and fictional examples.
+            Active target: <span className="text-slate-200 font-medium">{authoritativeTargetCareerTitle}</span> ·{" "}
+            <span className="text-slate-200 font-medium">{formatAcademicYearLabel(profile.identity.academicYear)}</span>. Strictly separates verified direct opportunity pages from unverified portal directories and fictional examples.
           </p>
         </div>
 

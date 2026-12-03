@@ -1,5 +1,14 @@
 import type { CuratedCatalogEntry } from "../data/learningCatalog.ts";
-import type { CareerRecommendation, SkillGapReport } from "./types.ts";
+import type { AcademicYear, CareerRecommendation, CareerStage, SkillGapReport } from "./types.ts";
+
+export interface GenerationMetadata {
+  generatedForProfileVersion?: number;
+  generatedForTargetCareerId?: string | null;
+  generatedForAcademicYear?: AcademicYear;
+  generatedForStage?: CareerStage;
+  stale?: boolean;
+  staleReason?: string;
+}
 
 export type AiExecutionSource =
   | "gemini-primary"
@@ -58,6 +67,7 @@ export interface RecommendResponsePayload {
   model: string | null;
   generatedAt: string;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }
 
 export interface CareerComparisonBreakdown {
@@ -81,12 +91,14 @@ export interface CareerComparisonResponse {
   noMatchNotice?: string;
   generatedAt: string;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }
 
 export interface SkillGapResponsePayload {
   report: SkillGapReport;
   model: string | null;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }
 
 export interface RoadmapPhase {
@@ -112,6 +124,7 @@ export interface CareerRoadmapResponse {
   noMatchNotice?: string;
   generatedAt: string;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }
 
 export interface LearningPlanModule {
@@ -135,6 +148,7 @@ export interface LearningPlanResponse {
   noMatchNotice?: string;
   generatedAt: string;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }
 
 export interface CareerAgentTurn {
@@ -159,4 +173,5 @@ export interface CareerAgentResponse {
   groundingNote: string;
   generatedAt: string;
   aiMeta: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
 }

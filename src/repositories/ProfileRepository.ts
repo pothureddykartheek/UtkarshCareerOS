@@ -231,9 +231,23 @@ export function validateAndMigrateProfile(raw: unknown): StudentProfile {
         .slice(-30)
     : undefined;
 
+  const profileVersionRaw = Number(raw.profileVersion);
+  const profileVersion =
+    Number.isFinite(profileVersionRaw) && profileVersionRaw >= 1
+      ? Math.floor(profileVersionRaw)
+      : 1;
+
+  const multiAgentAssessment =
+    isPlainObject(rawOutputs.multiAgentAssessment) &&
+    typeof rawOutputs.multiAgentAssessment.assessmentId === "string" &&
+    isPlainObject(rawOutputs.multiAgentAssessment.stages)
+      ? (rawOutputs.multiAgentAssessment as unknown as StudentProfile["discoveryOutputs"]["multiAgentAssessment"])
+      : undefined;
+
   return {
     id: base.id,
     schemaVersion: CURRENT_PROFILE_SCHEMA_VERSION,
+    profileVersion,
     createdAt:
       typeof raw.createdAt === "string" && raw.createdAt.length > 0 ? raw.createdAt : base.createdAt,
     updatedAt:
@@ -310,10 +324,14 @@ export function validateAndMigrateProfile(raw: unknown): StudentProfile {
       recommendationAiMeta: isPlainObject(rawOutputs.recommendationAiMeta)
         ? (rawOutputs.recommendationAiMeta as unknown as StudentProfile["discoveryOutputs"]["recommendationAiMeta"])
         : undefined,
+      recommendationMeta: isPlainObject(rawOutputs.recommendationMeta)
+        ? (rawOutputs.recommendationMeta as unknown as StudentProfile["discoveryOutputs"]["recommendationMeta"])
+        : undefined,
       skillGapAnalyses,
       comparisonAnalysis,
       roadmaps: Object.keys(roadmaps).length > 0 ? roadmaps : undefined,
       learningPlans: Object.keys(learningPlans).length > 0 ? learningPlans : undefined,
+      multiAgentAssessment,
       agentHistory,
       completedActionIds: asStringArray(rawOutputs.completedActionIds),
       completedMilestoneTitles: asStringArray(rawOutputs.completedMilestoneTitles),

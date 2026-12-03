@@ -1,6 +1,10 @@
 import { getCareerTrackById, CAREER_CATALOG } from "../data/careerCatalog.ts";
 import { CURATED_LEARNING_CATALOG, type CuratedCatalogEntry } from "../data/learningCatalog.ts";
 import { resolveCatalogResourcesByIds } from "./catalogValidation.ts";
+import {
+  formatAcademicYearLabel,
+  resolveAuthoritativeTargetCareerId,
+} from "./profileSync.ts";
 import type {
   CareerStage,
   CareerTrack,
@@ -72,11 +76,7 @@ export interface NextBestActionItem {
  */
 export function buildConnectedCareerGraph(profile: StudentProfile): CareerGraphData {
   const stage = profile.careerStage || "undergraduate";
-  const targetCareerId =
-    profile.careerState.targetCareerId ??
-    profile.careerState.shortlistedCareerIds[0] ??
-    profile.discoveryOutputs.recommendations[0]?.careerId ??
-    CAREER_CATALOG[0].id;
+  const targetCareerId = resolveAuthoritativeTargetCareerId(profile);
 
   const career = getCareerTrackById(targetCareerId) ?? CAREER_CATALOG[0];
   const skillMap = new Map<string, SkillProficiency>(
@@ -232,11 +232,7 @@ export function buildConnectedCareerGraph(profile: StudentProfile): CareerGraphD
  */
 export function computeCareerReadinessScore(profile: StudentProfile): CareerReadinessReport {
   const stage = profile.careerStage || "undergraduate";
-  const targetCareerId =
-    profile.careerState.targetCareerId ??
-    profile.careerState.shortlistedCareerIds[0] ??
-    profile.discoveryOutputs.recommendations[0]?.careerId ??
-    CAREER_CATALOG[0].id;
+  const targetCareerId = resolveAuthoritativeTargetCareerId(profile);
 
   const career = getCareerTrackById(targetCareerId) ?? CAREER_CATALOG[0];
   const skillMap = new Map<string, SkillProficiency>(
@@ -651,7 +647,9 @@ export function computeCareerReadinessScore(profile: StudentProfile): CareerRead
   const overallScore = categories.reduce((acc, cat) => acc + cat.weightedScore, 0);
   const missingEvidenceTotal = categories.flatMap((c) => c.missingEvidence);
 
-  let summary = `Readiness score of ${overallScore}/100 for your stage and target career (${career.title}).`;
+  let summary = `Readiness score of ${overallScore}/100 for your ${formatAcademicYearLabel(
+    profile.identity.academicYear
+  )} undergraduate profile targeting ${career.title}.`;
   if (stage === "class-10") {
     summary = `Foundation readiness score of ${overallScore}/100. Focus on finalizing your 10+2 stream and strengthening core mathematics and sciences.`;
   } else if (stage === "class-12") {
@@ -678,11 +676,7 @@ export function computeCareerReadinessScore(profile: StudentProfile): CareerRead
  */
 export function generateNextBestActions(profile: StudentProfile): NextBestActionItem[] {
   const stage = profile.careerStage || "undergraduate";
-  const targetCareerId =
-    profile.careerState.targetCareerId ??
-    profile.careerState.shortlistedCareerIds[0] ??
-    profile.discoveryOutputs.recommendations[0]?.careerId ??
-    CAREER_CATALOG[0].id;
+  const targetCareerId = resolveAuthoritativeTargetCareerId(profile);
 
   const career = getCareerTrackById(targetCareerId) ?? CAREER_CATALOG[0];
   const skillMap = new Map<string, SkillProficiency>(

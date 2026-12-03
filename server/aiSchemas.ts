@@ -156,9 +156,16 @@ export function validateRecommendProfileInput(body: unknown): StudentProfile {
     id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id : undefined,
   });
 
+  const rawProfileVersion = Number(candidate.profileVersion);
+  const profileVersion =
+    Number.isFinite(rawProfileVersion) && rawProfileVersion >= 1
+      ? Math.floor(rawProfileVersion)
+      : base.profileVersion;
+
   return {
     ...base,
     ...(candidate as Partial<StudentProfile>),
+    profileVersion,
     identity: {
       ...base.identity,
       ...(isPlainObject(candidate.identity) ? (candidate.identity as Partial<StudentProfile["identity"]>) : {}),

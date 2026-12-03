@@ -1,15 +1,25 @@
-import { useState } from "react";
-import { UserCheck, FileText, Sparkles, Linkedin, MessageSquare, CheckCircle2, ArrowRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import { UserCheck, FileText, Sparkles, Linkedin, MessageSquare, CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
 import { getCareerTrackById } from "../data/careerCatalog.ts";
+import { formatAcademicYearLabel } from "../domain/profileSync.ts";
 
 export function ProfessionalIdentityView() {
-  const { profile, saveProfile, targetCareerTitle } = useCareerOS();
+  const {
+    profile,
+    saveProfile,
+    authoritativeTargetCareerId,
+    authoritativeTargetCareerTitle,
+  } = useCareerOS();
+
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
+  const defaultSummary = `${profile.identity.degreeProgram} (${academicYearLabel}) student specializing in ${profile.identity.branch} targeting ${authoritativeTargetCareerTitle}, with hands-on project experience and foundational problem-solving skills.`;
+  const defaultHeadline = `Aspiring ${authoritativeTargetCareerTitle} | ${profile.identity.degreeProgram} (${academicYearLabel})`;
 
   const identityData = profile.discoveryOutputs.professionalIdentity || {
-    resumeSummary: `${profile.identity.degreeProgram} student specializing in ${profile.identity.branch} with hands-on project experience and strong foundational logic.`,
+    resumeSummary: defaultSummary,
     coreSkills: profile.currentSkills.filter((s) => s.proficiency !== "none").map((s) => s.name),
-    linkedInHeadline: `Aspiring ${targetCareerTitle || "Software Engineer & Technologist"} | ${profile.identity.degreeProgram} @ ${profile.identity.academicYear}`,
+    linkedInHeadline: defaultHeadline,
     interviewNotes: "Practice structured STAR format for behavioral questions and algorithm complexity analysis.",
   };
 
@@ -17,7 +27,24 @@ export function ProfessionalIdentityView() {
   const [headline, setHeadline] = useState(identityData.linkedInHeadline);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  const targetTrack = getCareerTrackById(profile.careerState.targetCareerId);
+  const savedIdentity = profile.discoveryOutputs.professionalIdentity;
+  useEffect(() => {
+    if (savedIdentity) {
+      setSummary(savedIdentity.resumeSummary);
+      setHeadline(savedIdentity.linkedInHeadline);
+    } else {
+      setSummary(defaultSummary);
+      setHeadline(defaultHeadline);
+    }
+  }, [savedIdentity, defaultSummary, defaultHeadline]);
+
+  const savedOutOfSync = Boolean(
+    savedIdentity &&
+      (!savedIdentity.linkedInHeadline.includes(authoritativeTargetCareerTitle) ||
+        !savedIdentity.linkedInHeadline.includes(academicYearLabel))
+  );
+
+  const targetTrack = getCareerTrackById(authoritativeTargetCareerId);
 
   async function handleSaveIdentity(e: React.FormEvent) {
     e.preventDefault();
@@ -61,9 +88,33 @@ export function ProfessionalIdentityView() {
         </div>
         <h1 className="text-2xl font-bold text-white mt-1">Professional Identity & Branding</h1>
         <p className="text-sm text-slate-400">
-          Optimize your resume summary, LinkedIn headline, and interview readiness with AI-powered guidance.
+          Optimize your resume summary, LinkedIn headline, and interview readiness for{" "}
+          <span className="text-slate-200 font-medium">{authoritativeTargetCareerTitle}</span> ·{" "}
+          <span className="text-slate-200 font-medium">{academicYearLabel}</span>.
         </p>
       </div>
+
+      {savedOutOfSync && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
+        >
+          <span>
+            Your saved headline/summary does not yet reflect your active target ({authoritativeTargetCareerTitle}) or academic year ({academicYearLabel}).
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSummary(defaultSummary);
+              setHeadline(defaultHeadline);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-400/40 bg-amber-500/20 hover:bg-amber-500/30 font-medium text-white cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Sync Draft from Profile &amp; Target</span>
+          </button>
+        </div>
+      )}
 
       {savedSuccess && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-4 py-3 flex items-center gap-3 text-emerald-200 text-sm">

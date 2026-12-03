@@ -10,6 +10,11 @@ import type {
 } from "../src/domain/aiTypes.ts";
 import type { StudentProfile } from "../src/domain/types.ts";
 import {
+  buildGenerationMetadata,
+  formatAcademicYearLabel,
+  resolveAuthoritativeTargetCareer,
+} from "../src/domain/profileSync.ts";
+import {
   executeStructuredGeminiWithFallback,
   type GeminiClientLike,
 } from "./aiProvider.ts";
@@ -78,8 +83,16 @@ export interface ProviderTestOverrides {
 }
 
 function summarizeStudentContext(profile: StudentProfile) {
+  const activeTarget = resolveAuthoritativeTargetCareer(profile);
   return {
+    careerStage: profile.careerStage,
+    academicYear: profile.identity.academicYear,
     identity: profile.identity,
+    activeTargetCareer: {
+      careerId: activeTarget.careerId,
+      title: activeTarget.track.title,
+      isPinned: activeTarget.isPinned,
+    },
     discoveryTraits: profile.discoveryTraits,
     skills: profile.currentSkills.map((s) => ({
       skillId: s.skillId,
@@ -108,15 +121,17 @@ function buildRecommendationPrompt(profile: StudentProfile): string {
     honestTradeOff: track.honestTradeOff,
   }));
 
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
+
   return [
     "Analyze the following student or professional's self-reported profile and select 4 or 5 best-fit career tracks strictly from the provided CareerOS multi-sector catalog.",
     "",
     "STRICT GROUNDING & MULTI-SECTOR RULES:",
     "1. Choose `careerId` values ONLY from the `id` field in the catalog below. Never invent IDs.",
-    "2. Base every reason strictly on the user's stated favorite subjects, disliked subjects, activities, strengths, priorities, weekly hours, and current skill ratings.",
+    "2. Base every reason strictly on the user's stated favorite subjects, disliked subjects, activities, strengths, priorities, academic year, weekly hours, and current skill ratings.",
     "3. DO NOT RECOMMEND IT/SOFTWARE CAREERS BY DEFAULT. If the user's primary interests are in healthcare/biology, civil services/governance, law, defence, core engineering, banking/finance, or creative design, match them to those respective sectors.",
     "4. Match scores (1–99) are directional exploratory alignment signals—NOT aptitude measurements or job guarantees.",
-    "5. Tailor `firstYearFocus` to their career stage and weekly hours budget.",
+    `5. Tailor \`firstYearFocus\` (immediate next-stage focus) strictly to their current stage (${profile.careerStage}) and academic year (${yearLabel}) and weekly hours budget (${profile.identity.weeklyHoursAvailable} hrs/wk). Never output 1st-year advice if the student is ${yearLabel !== "1st-Year" ? yearLabel : "past 1st year"}.`,
     "",
     "USER PROFILE:",
     JSON.stringify(summarizeStudentContext(profile), null, 2),
@@ -178,11 +193,12 @@ function buildRoadmapPrompt(
   track: (typeof CAREER_CATALOG)[number]
 ): string {
   const catalogIndex = getPromptCatalogIndex();
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
   return [
-    `Create a personalized 3-phase learning & project roadmap for "${track.title}" (careerId: "${track.id}").`,
+    `Create a personalized 3-phase learning & project roadmap for "${track.title}" (careerId: "${track.id}") calibrated for a ${yearLabel} (${profile.careerStage}) learner.`,
     "",
     "STRICT RULES:",
-    "1. Calibrate pacing to the student's academic year and weekly hours budget.",
+    `1. Calibrate horizonLabel, pacing, project complexity, and internship goals strictly to the student's current academic year (${yearLabel}), stage (${profile.careerStage}), and weekly hours budget (${profile.identity.weeklyHoursAvailable} hrs/wk).`,
     "2. For `resourceIds` in each phase, pick ONLY `learning-resource` IDs from the Curated Catalog Index.",
     "3. For `opportunityIds`, pick ONLY `opportunity` IDs from the Curated Catalog Index. Never output URLs.",
     "",
@@ -301,6 +317,7 @@ export async function generateCareerRecommendations(
     model: execution.aiMeta.modelUsed,
     generatedAt,
     aiMeta: execution.aiMeta,
+    generationContext: buildGenerationMetadata(profile),
   };
 }
 
@@ -326,6 +343,7 @@ export async function generateCareerComparison(
   return {
     ...execution.data,
     aiMeta: execution.aiMeta,
+    generationContext: buildGenerationMetadata(profile),
   };
 }
 
@@ -340,6 +358,7 @@ export async function generateSkillGapReport(
   }
 
   const generatedAt = new Date().toISOString();
+  const generationContext = buildGenerationMetadata(profile, careerId);
 
   const execution = await executeStructuredGeminiWithFallback({
     featureName: "discover-skill-gaps",
@@ -356,9 +375,11 @@ export async function generateSkillGapReport(
     report: {
       ...execution.data,
       aiMeta: execution.aiMeta,
+      generationContext,
     },
     model: execution.aiMeta.modelUsed,
     aiMeta: execution.aiMeta,
+    generationContext,
   };
 }
 
@@ -389,6 +410,7 @@ export async function generateCareerRoadmap(
   return {
     ...execution.data,
     aiMeta: execution.aiMeta,
+    generationContext: buildGenerationMetadata(profile, careerId),
   };
 }
 
@@ -428,6 +450,7 @@ export async function generateLearningPlan(
   return {
     ...execution.data,
     aiMeta: execution.aiMeta,
+    generationContext: buildGenerationMetadata(profile, careerId),
   };
 }
 
@@ -454,5 +477,6 @@ export async function generateCareerAgentReply(
   return {
     ...execution.data,
     aiMeta: execution.aiMeta,
+    generationContext: buildGenerationMetadata(profile),
   };
 }

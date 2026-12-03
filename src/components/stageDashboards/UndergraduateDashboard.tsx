@@ -23,6 +23,10 @@ import {
   computeCareerReadinessScore,
   generateNextBestActions,
 } from "../../domain/careerIntelligence.ts";
+import {
+  checkOutputStaleness,
+  formatAcademicYearLabel,
+} from "../../domain/profileSync.ts";
 import { AiProvenanceBanner } from "../AiProvenanceBanner.tsx";
 
 const DSA_TOPICS = [
@@ -38,24 +42,30 @@ export function UndergraduateDashboard() {
     profile,
     saveProfile,
     targetCareerTitle,
+    authoritativeTargetCareerTitle,
     recommendationsLoading,
     recommendationsError,
     generateRecommendations,
     cancelAiRequest,
     pinTargetCareer,
-    openProfileEditor,
   } = useCareerOS();
 
   const [activeTab, setActiveTab] = useState<"matches" | "dsa" | "projects" | "placement">("matches");
   const readiness = computeCareerReadinessScore(profile);
   const actions = generateNextBestActions(profile);
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const {
     recommendations,
-    recommendationMethodology,
     recommendationAiMeta,
+    recommendationMeta,
     profileDirtySinceLastRecommend,
   } = profile.discoveryOutputs;
+
+  const recStaleness = checkOutputStaleness(recommendationMeta, profile, {
+    fallbackDirty: profileDirtySinceLastRecommend,
+    fallbackReason: "Profile updated since last analysis. Click Refresh Matches to update.",
+  });
 
   async function handleToggleAction(actionId: string, isCompleted: boolean) {
     const existing = new Set(profile.discoveryOutputs.completedActionIds || []);
@@ -104,7 +114,13 @@ export function UndergraduateDashboard() {
               Career Matches & Placement Preparation
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Target role: <span className="text-slate-200 font-medium">{targetCareerTitle || "Not pinned yet"}</span> · {profile.identity.degreeProgram} ({profile.identity.branch})
+              Target role:{" "}
+              <span className="text-slate-200 font-medium">
+                {authoritativeTargetCareerTitle}
+              </span>
+              {!targetCareerTitle && recommendations.length > 0 ? " (Auto-matched)" : ""} ·{" "}
+              {profile.identity.degreeProgram} ({profile.identity.branch}) ·{" "}
+              <span className="text-slate-200 font-medium">{academicYearLabel}</span>
             </p>
           </div>
 
@@ -219,16 +235,25 @@ export function UndergraduateDashboard() {
                 />
               )}
 
-              {profileDirtySinceLastRecommend && (
-                <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300 flex items-center justify-between gap-3">
-                  <span>Profile updated since last analysis. Click Refresh Matches to update.</span>
+              {recStaleness.isStale && (
+                <div
+                  role="status"
+                  className="p-3.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {recStaleness.reason ||
+                        "Profile updated since last analysis. Click Refresh Matches to update."}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => generateRecommendations()}
                     disabled={recommendationsLoading}
-                    className="underline font-medium hover:text-white disabled:opacity-50 cursor-pointer"
+                    className="px-3 py-1 rounded-md border border-amber-400/40 bg-amber-500/20 hover:bg-amber-500/30 font-medium text-white disabled:opacity-50 cursor-pointer"
                   >
-                    {recommendationsLoading ? "Analyzing..." : "Refresh"}
+                    {recommendationsLoading ? "Analyzing..." : "Refresh Matches"}
                   </button>
                 </div>
               )}
@@ -355,7 +380,9 @@ export function UndergraduateDashboard() {
                         </div>
 
                         <div className="p-3 rounded-lg border border-slate-800 bg-[#0B1221] text-xs space-y-0.5">
-                          <span className="text-[11px] font-semibold text-[#3B82F6]">1st-Year Learning Focus:</span>
+                          <span className="text-[11px] font-semibold text-[#3B82F6]">
+                            {academicYearLabel} Learning Focus:
+                          </span>
                           <p className="text-slate-300">{rec.firstYearFocus}</p>
                         </div>
                       </div>

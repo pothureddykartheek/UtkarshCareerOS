@@ -20,6 +20,11 @@ import {
   type SkillProficiency,
   type StudentProfile,
 } from "../src/domain/types.ts";
+import {
+  formatAcademicYearLabel,
+  formatAcademicYearPhrase,
+  resolveAuthoritativeTargetCareerId,
+} from "../src/domain/profileSync.ts";
 
 function getSkillProficiencyMap(profile: StudentProfile): Map<string, SkillProficiency> {
   const map = new Map<string, SkillProficiency>();
@@ -29,7 +34,7 @@ function getSkillProficiencyMap(profile: StudentProfile): Map<string, SkillProfi
   return map;
 }
 
-function scoreTrackDeterministically(track: CareerTrack, profile: StudentProfile): {
+export function scoreTrackDeterministically(track: CareerTrack, profile: StudentProfile): {
   score: number;
   reasons: string[];
 } {
@@ -353,16 +358,35 @@ export function buildRuleBasedRecommendations(
     return { track, score, reasons };
   }).sort((a, b) => b.score - a.score);
 
+  const stageLabel =
+    profile.careerStage === "undergraduate"
+      ? `${formatAcademicYearLabel(profile.identity.academicYear)} ${profile.identity.degreeProgram || "Undergraduate"}`
+      : profile.careerStage
+        ? CAREER_STAGE_LABELS[profile.careerStage]
+        : formatAcademicYearLabel(profile.identity.academicYear);
+  const ugFocusPrefix =
+    profile.careerStage === "undergraduate"
+      ? `${formatAcademicYearLabel(profile.identity.academicYear)} Focus (${profile.identity.weeklyHoursAvailable} hrs/wk)`
+      : `${stageLabel} Focus (${profile.identity.weeklyHoursAvailable} hrs/wk)`;
+  const isAdvancedUg =
+    profile.careerStage === "undergraduate" && profile.identity.academicYear !== "1st-year";
+
   const topTracks = scored.slice(0, 4);
   const recommendations: CareerRecommendation[] = topTracks.map(({ track, score, reasons }) => ({
     careerId: track.id,
     matchScore: score,
     scoreLimitationNote:
       "Interest-affinity indicator based on your selections; not a standardized aptitude score.",
-    fitSummary: `${track.tagline} Evaluated for your ${profile.careerStage ? CAREER_STAGE_LABELS[profile.careerStage] : profile.identity.academicYear} profile.`,
+    fitSummary: `${track.tagline} Evaluated for your ${stageLabel} profile (${profile.identity.weeklyHoursAvailable} hrs/wk).`,
     whyItFits: reasons,
     watchOuts: [track.honestTradeOff, ...(track.potentialChallenges || [])],
-    firstYearFocus: track.firstYearProjects[0] || `Start with ${track.coreSkills[0]?.name ?? "core fundamentals"}.`,
+    firstYearFocus: `${ugFocusPrefix}: ${
+      track.firstYearProjects[0] || `Build ${track.coreSkills[0]?.name ?? "core fundamentals"}`
+    }${
+      isAdvancedUg
+        ? ` — align with ${formatAcademicYearPhrase(profile.identity.academicYear)} coursework, hackathons, and internship readiness.`
+        : "."
+    }`,
     generatedAt,
     sector: track.sector || CAREER_DOMAIN_LABELS[track.domain] || track.domain,
     sectorId: track.sectorId,
@@ -380,7 +404,7 @@ export function buildRuleBasedRecommendations(
   }));
 
   return {
-    methodologyNote: `Rule-based multi-sector matching active (${fallbackReason}). Scores reflect deterministic alignment against your stated subjects, work style, problem focus, and starter skill levels across 12 sectors.`,
+    methodologyNote: `Rule-based multi-sector matching active for your ${stageLabel} profile (${fallbackReason}). Scores reflect deterministic alignment against your stated subjects, work style, problem focus, and starter skill levels across 12 sectors.`,
     recommendations,
   };
 }
@@ -487,7 +511,9 @@ export function buildRuleBasedSkillGaps(
 
   return {
     careerId: track.id,
-    readinessSummary: `Deterministic baseline check for ${track.title}: ${priorityCount} priority prerequisite${priorityCount === 1 ? "" : "s"} identified for your ${profile.identity.weeklyHoursAvailable} hrs/week study budget.`,
+    readinessSummary: `Deterministic baseline check for ${track.title} (${formatAcademicYearLabel(
+      profile.identity.academicYear
+    )} profile): ${priorityCount} priority prerequisite${priorityCount === 1 ? "" : "s"} identified for your ${profile.identity.weeklyHoursAvailable} hrs/week study budget.`,
     items,
     explorationAreas: track.entryRoles.slice(0, 3),
     recommendedResourceIds: resources.map((r) => r.id),
@@ -592,10 +618,12 @@ export function buildRuleBasedRoadmap(
   const noVerifiedMatch =
     phases.every((p) => p.resolvedResources.length === 0) && opportunities.length === 0;
 
+  const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
+
   return {
     careerId: track.id,
-    horizonLabel: `6-Month ${profile.identity.academicYear} Roadmap (${hrs} hrs/wk)`,
-    overview: `Deterministic 3-phase progression into ${track.title}, calibrated for ${profile.identity.fullName} (${profile.identity.degreeProgram} · ${profile.identity.branch}).`,
+    horizonLabel: `6-Month ${yearLabel} Roadmap (${hrs} hrs/wk)`,
+    overview: `Deterministic 3-phase progression into ${track.title}, calibrated for ${profile.identity.fullName} (${yearLabel} · ${profile.identity.degreeProgram} · ${profile.identity.branch}).`,
     phases,
     opportunityIds: opportunities.map((o) => o.id),
     resolvedOpportunities: opportunities,
@@ -655,7 +683,9 @@ export function buildRuleBasedLearningPlan(
   return {
     careerId: track.id,
     weeklyHoursBudget: hrs,
-    planSummary: `Deterministic ${modules.length}-module learning plan for ${track.title} paced at ${hrs} hrs/week.`,
+    planSummary: `Deterministic ${modules.length}-module learning plan for ${track.title} (${formatAcademicYearLabel(
+      profile.identity.academicYear
+    )}) paced at ${hrs} hrs/week.`,
     modules,
     noVerifiedMatch,
     noMatchNotice: noVerifiedMatch
@@ -672,11 +702,7 @@ export function buildRuleBasedCareerAgentResponse(
   generatedAt: string,
   fallbackMeta: AiExecutionMetadata
 ): CareerAgentResponse {
-  const targetId =
-    profile.careerState.targetCareerId ??
-    profile.careerState.shortlistedCareerIds[0] ??
-    profile.discoveryOutputs.recommendations[0]?.careerId ??
-    CAREER_CATALOG[0].id;
+  const targetId = resolveAuthoritativeTargetCareerId(profile);
   const track = getCareerTrackById(targetId) ?? CAREER_CATALOG[0];
 
   const lowerMsg = message.toLowerCase();
@@ -701,7 +727,7 @@ export function buildRuleBasedCareerAgentResponse(
   } else if (lowerMsg.includes("project") || lowerMsg.includes("build") || lowerMsg.includes("portfolio")) {
     directAnswer = `To build momentum in ${track.title} within ${profile.identity.weeklyHoursAvailable} hrs/week, start with "${track.firstYearProjects[0]}" and use Git/GitHub from day one so your work is demo-ready.`;
   } else {
-    directAnswer = `Based on your ${profile.identity.academicYear} ${profile.identity.branch} profile and focus on ${track.title}, prioritize ${track.coreSkills.slice(0, 2).map((s) => s.name).join(" and ")} while pacing yourself at ${profile.identity.weeklyHoursAvailable} hrs/week.`;
+    directAnswer = `Based on your ${formatAcademicYearLabel(profile.identity.academicYear)} ${profile.identity.branch} profile and focus on ${track.title}, prioritize ${track.coreSkills.slice(0, 2).map((s) => s.name).join(" and ")} while pacing yourself at ${profile.identity.weeklyHoursAvailable} hrs/week.`;
   }
 
   const noVerifiedMatch = resources.length === 0 && opportunities.length === 0;

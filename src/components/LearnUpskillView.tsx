@@ -3,11 +3,15 @@ import { AlertTriangle, BookOpen, ExternalLink, GraduationCap, RefreshCw, Search
 import { CAREER_CATALOG, getCareerTrackById } from "../data/careerCatalog.ts";
 import { CURATED_LEARNING_CATALOG, type CatalogResourceKind } from "../data/learningCatalog.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
+import { checkOutputStaleness, formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { AiProvenanceBanner, CuratedResourceList } from "./AiProvenanceBanner.tsx";
 
 export function LearnUpskillView() {
   const {
     profile,
+    authoritativeTargetCareerId,
+    authoritativeTargetCareerTitle,
+    setTargetCareer,
     selectedLearnCareerId,
     setSelectedLearnCareerId,
     learningPlanLoading,
@@ -23,6 +27,11 @@ export function LearnUpskillView() {
   const selectedTrack =
     getCareerTrackById(selectedLearnCareerId) ?? CAREER_CATALOG[0];
   const cachedPlan = profile.discoveryOutputs.learningPlans?.[selectedTrack.id];
+  const academicYearLabel = formatAcademicYearLabel(profile.identity.academicYear);
+  const planStaleness = checkOutputStaleness(cachedPlan?.generationContext, profile, {
+    expectedCareerId: selectedTrack.id,
+  });
+  const isAuthoritativeTarget = selectedTrack.id === authoritativeTargetCareerId;
 
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -46,9 +55,17 @@ export function LearnUpskillView() {
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-[#8B5CF6] font-medium">Module 3 · Learn &amp; Upskill</span>
             <span aria-hidden="true">·</span>
+            <span className="text-slate-200 font-medium">{academicYearLabel}</span>
+            <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               {CURATED_LEARNING_CATALOG.length} Curated Entries
             </span>
+            {isAuthoritativeTarget && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#3B82F6] font-medium">Active Target</span>
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Structured Learning Plan &amp; Curated Catalog
@@ -122,6 +139,22 @@ export function LearnUpskillView() {
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {profile.moduleProgress.discoverCompleted && !isAuthoritativeTarget && (
+          <div className="rounded-lg border border-slate-700/80 bg-[#080E1A] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+            <span>
+              Viewing <strong className="text-white">{selectedTrack.title}</strong>. Active workspace target is{" "}
+              <strong className="text-[#60A5FA]">{authoritativeTargetCareerTitle}</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => void setTargetCareer(selectedTrack.id)}
+              className="px-3 py-1.5 rounded-md bg-[#3B82F6]/20 border border-[#3B82F6]/40 hover:bg-[#3B82F6]/30 text-white font-medium cursor-pointer"
+            >
+              Set as Active Target
+            </button>
           </div>
         )}
       </section>
@@ -206,6 +239,29 @@ export function LearnUpskillView() {
 
       {cachedPlan && !learningPlanLoading && (
         <div className="space-y-5">
+          {planStaleness.isStale && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  {planStaleness.reason ||
+                    "Your profile changed since this learning plan was generated."}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => generateLearningPlan(selectedTrack.id)}
+                disabled={learningPlanLoading}
+                className="px-3 py-1.5 rounded-md border border-amber-400/40 bg-amber-500/20 hover:bg-amber-500/30 font-medium text-white cursor-pointer disabled:opacity-50"
+              >
+                Regenerate Plan
+              </button>
+            </div>
+          )}
+
           <AiProvenanceBanner
             aiMeta={cachedPlan.aiMeta}
             onRetry={() => generateLearningPlan(selectedTrack.id)}

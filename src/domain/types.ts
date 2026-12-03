@@ -1,9 +1,11 @@
 import type { CuratedCatalogEntry } from "../data/learningCatalog.ts";
 import type {
   AiExecutionMetadata,
+  AiExecutionSource,
   CareerAgentTurn,
   CareerComparisonResponse,
   CareerRoadmapResponse,
+  GenerationMetadata,
   LearningPlanResponse,
 } from "./aiTypes.ts";
 
@@ -304,6 +306,7 @@ export interface SkillGapReport {
   noVerifiedMatch?: boolean;
   noMatchNotice?: string;
   aiMeta?: AiExecutionMetadata;
+  generationContext?: GenerationMetadata;
   generatedAt: string;
 }
 
@@ -367,14 +370,82 @@ export interface ProfessionalIdentityData {
   interviewNotes: string;
 }
 
+export interface MultiAgentAssessmentSnapshot {
+  assessmentId: string;
+  profileId: string;
+  profileVersion?: number;
+  targetCareerId?: string | null;
+  targetCareerTitle?: string | null;
+  academicYear?: AcademicYear;
+  careerStage: string;
+  status: "running" | "completed" | "failed";
+  stages: Record<
+    number,
+    {
+      stageNumber: number;
+      status: string;
+      agents: Record<
+        string,
+        {
+          agentId: string;
+          status: string;
+          result: any;
+          evidence: string[];
+          warnings: string[];
+          aiMeta?: AiExecutionMetadata;
+          durationMs?: number;
+          error?: string;
+        }
+      >;
+    }
+  >;
+  aiSummary?: {
+    completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
+    totalAgents: number;
+    aiGeneratedCount: number;
+    fallbackCount: number;
+    failedCount: number;
+    providersUsed: AiExecutionSource[];
+    modelsUsed: string[];
+    fallbackAgents: string[];
+    failedAgents: string[];
+  };
+  consolidatedReport?: {
+    assessmentId: string;
+    targetCareerId?: string | null;
+    targetCareerTitle?: string | null;
+    profileVersion?: number;
+    academicYear?: AcademicYear;
+    generatedAt: string;
+    warnings: string[];
+    aiSummary?: {
+      completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
+      totalAgents: number;
+      aiGeneratedCount: number;
+      fallbackCount: number;
+      failedCount: number;
+      providersUsed: AiExecutionSource[];
+      modelsUsed: string[];
+      fallbackAgents: string[];
+      failedAgents: string[];
+    };
+    sections: Record<number, any>;
+  };
+  generationContext?: GenerationMetadata;
+  startedAt: string;
+  completedAt?: string;
+}
+
 export interface DiscoveryOutputs {
   recommendations: CareerRecommendation[];
   recommendationMethodology?: string;
   recommendationAiMeta?: AiExecutionMetadata;
+  recommendationMeta?: GenerationMetadata;
   skillGapAnalyses: Record<string, SkillGapReport>;
   comparisonAnalysis?: CareerComparisonResponse;
   roadmaps?: Record<string, CareerRoadmapResponse>;
   learningPlans?: Record<string, LearningPlanResponse>;
+  multiAgentAssessment?: MultiAgentAssessmentSnapshot;
   agentHistory?: CareerAgentTurn[];
   completedActionIds?: string[];
   completedMilestoneTitles?: string[];
@@ -396,6 +467,7 @@ export interface ModuleProgressState {
 export interface StudentProfile {
   id: string;
   schemaVersion: number;
+  profileVersion: number;
   createdAt: string;
   updatedAt: string;
   careerStage: CareerStage;
@@ -559,6 +631,7 @@ export function createDefaultStudentProfile(
   return {
     id: overrides?.id ?? `student_${Date.now().toString(36)}`,
     schemaVersion: CURRENT_PROFILE_SCHEMA_VERSION,
+    profileVersion: 1,
     createdAt: now,
     updatedAt: now,
     careerStage: "undergraduate",
