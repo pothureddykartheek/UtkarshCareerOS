@@ -6,6 +6,7 @@ import {
   Columns3,
   Compass,
   Download,
+  FileText,
   FolderKanban,
   GraduationCap,
   Landmark,
@@ -30,6 +31,7 @@ import {
 } from "../context/CareerOSContext.tsx";
 import { CAREER_STAGE_LABELS, type FutureModuleId } from "../domain/types.ts";
 import { formatAcademicYearLabel } from "../domain/profileSync.ts";
+import { generateCareerReportPdf } from "../utils/pdfExport.ts";
 
 const DISCOVER_ICONS: Record<DiscoverSubView, typeof Compass> = {
   overview: Compass,
@@ -68,6 +70,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     authoritativeTargetCareerTitle,
     exportProfileJson,
     resetProfile,
+    multiAgentRun,
     statusMessage,
     errorMessage,
     clearFeedback,
@@ -77,6 +80,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -101,11 +105,27 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `careeros-profile-${profile.id}.json`;
+    link.download = `Utkarsh_CareerOS_Profile_Backup_${profile.id}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  }
+
+  function handleDownloadReportPdf() {
+    const report = multiAgentRun?.consolidatedReport;
+    if (!report) {
+      setPdfNotice("No generated Career Intelligence Report found. Please generate your 17-section assessment first in Discover Your Career → Career Intelligence.");
+      setTimeout(() => setPdfNotice(null), 6000);
+      return;
+    }
+    const res = generateCareerReportPdf({ report, profile, filename: `Utkarsh_CareerOS_Career_Report_${report.targetCareerTitle || "Career"}.pdf` });
+    if (!res.success) {
+      setPdfNotice(res.error || "Failed to generate PDF report.");
+    } else {
+      setPdfNotice("Career Report PDF downloaded successfully!");
+      setTimeout(() => setPdfNotice(null), 4000);
+    }
   }
 
   async function handleConfirmReset() {
@@ -244,34 +264,52 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="space-y-2">
+          {pdfNotice && (
+            <div role="status" className="p-2 rounded-lg border border-amber-400/40 bg-amber-50 dark:bg-amber-500/10 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+              {pdfNotice}
+            </div>
+          )}
           <button
             type="button"
-            onClick={handleExportProfile}
-            className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-[#172033] dark:border-slate-800 dark:bg-[#152236] dark:hover:bg-[#1C2C45] dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#176B50] dark:focus-visible:outline-[#C9A45C]"
+            onClick={handleDownloadReportPdf}
+            className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#C9A45C]/40 bg-[#C9A45C]/15 hover:bg-[#C9A45C]/25 text-xs font-semibold text-amber-900 dark:text-amber-200 transition-colors whitespace-nowrap cursor-pointer shadow-xs focus-visible:outline-2 focus-visible:outline-[#C9A45C]"
+            title="Download latest 17-section Career Intelligence Report as a PDF"
           >
-            <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span>Export</span>
+            <FileText className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+            <span>Download Career Report (PDF)</span>
           </button>
 
-          {!confirmReset ? (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setConfirmReset(true)}
-              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-[#172033] dark:border-slate-800 dark:bg-[#152236] dark:hover:bg-[#1C2C45] dark:text-slate-300 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#176B50] dark:focus-visible:outline-[#C9A45C]"
+              onClick={handleExportProfile}
+              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-[#172033] dark:border-slate-800 dark:bg-[#152236] dark:hover:bg-[#1C2C45] dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#176B50] dark:focus-visible:outline-[#C9A45C]"
+              title="Export profile and progress data as a JSON backup"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-              <span>Reset</span>
+              <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              <span>Export Profile Data (.json)</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleConfirmReset}
-              className="flex-1 min-h-[40px] inline-flex items-center justify-center px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-rose-400"
-            >
-              Confirm Reset
-            </button>
-          )}
+
+            {!confirmReset ? (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="w-20 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-[#172033] dark:border-slate-800 dark:bg-[#152236] dark:hover:bg-[#1C2C45] dark:text-slate-300 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#176B50] dark:focus-visible:outline-[#C9A45C]"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>Reset</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConfirmReset}
+                className="w-20 min-h-[40px] inline-flex items-center justify-center px-2 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-rose-400"
+              >
+                Confirm
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
