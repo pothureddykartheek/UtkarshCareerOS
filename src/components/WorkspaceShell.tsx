@@ -15,6 +15,8 @@ import {
   Menu,
   RotateCcw,
   Sparkles,
+  Sun,
+  Moon,
   Target,
   UserCheck,
   X,
@@ -67,6 +69,8 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
     statusMessage,
     errorMessage,
     clearFeedback,
+    theme,
+    toggleTheme,
   } = useCareerOS();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -117,11 +121,11 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
       <div className="flex flex-col gap-6 p-4">
         <div className="flex items-center justify-between px-2 pt-1">
           <div className="min-w-0">
-            <span className="block font-[var(--font-display)] text-lg font-bold tracking-tight text-white whitespace-nowrap">
-              CareerOS
+            <span className="block font-[var(--font-display)] text-base font-bold tracking-tight text-white whitespace-nowrap">
+              UTKARSH <span className="text-[#C9A45C] text-xs font-mono">CareerOS</span>
             </span>
-            <span className="block text-xs text-slate-400 truncate">
-              Student Career System
+            <span className="block text-[11px] text-slate-400 truncate">
+              Discover Your Potential. Design Your Future.
             </span>
           </div>
           <button
@@ -276,7 +280,7 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
   );
 
   return (
-    <div className="min-h-screen bg-[#080E1A] text-slate-100 flex">
+    <div className={`min-h-screen ${theme === "dark" ? "bg-[#101B2B] text-slate-100" : "bg-[#F4F7FA] text-[#172033]"} flex`}>
       {/* Desktop fixed 256px sidebar */}
       <aside
         aria-label="Workspace sidebar"
@@ -328,29 +332,39 @@ export function WorkspaceShell({ children }: WorkspaceShellProps) {
             </nav>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (wizardOpen) {
-                closeProfileEditor();
-              } else if (profile.moduleProgress.discoverCompleted) {
-                openProfileEditor();
-              } else {
-                startOnboarding();
-              }
-            }}
-            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-blue-500 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3B82F6]"
-          >
-            <span>
-              {wizardOpen
-                ? "Exit Editor"
-                : profile.moduleProgress.discoverCompleted
-                  ? "Edit Profile"
-                  : hasSavedProfile
-                    ? "Resume Onboarding"
-                    : "Start Discovery"}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              className="p-2.5 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
+            >
+              {theme === "dark" ? <Sun className="w-4 h-4 text-[#C9A45C]" /> : <Moon className="w-4 h-4 text-[#101B2B]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (wizardOpen) {
+                  closeProfileEditor();
+                } else if (profile.moduleProgress.discoverCompleted) {
+                  openProfileEditor();
+                } else {
+                  startOnboarding();
+                }
+              }}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#176B50] hover:bg-emerald-700 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+            >
+              <span>
+                {wizardOpen
+                  ? "Exit Editor"
+                  : profile.moduleProgress.discoverCompleted
+                    ? "Edit Profile"
+                    : hasSavedProfile
+                      ? "Resume Onboarding"
+                      : "Start Discovery"}
+              </span>
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 px-4 sm:px-8 py-8 max-w-6xl w-full mx-auto space-y-6">

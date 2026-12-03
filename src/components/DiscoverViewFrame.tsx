@@ -8,6 +8,10 @@ import { SkillGapsView } from "./SkillGapsView.tsx";
 import { CareerIntelligenceView } from "./CareerIntelligenceView.tsx";
 import { RoadmapView } from "./RoadmapView.tsx";
 import { LearnUpskillView } from "./LearnUpskillView.tsx";
+import { BuildView } from "./BuildView.tsx";
+import { OpportunitiesView } from "./OpportunitiesView.tsx";
+import { ProfessionalIdentityView } from "./ProfessionalIdentityView.tsx";
+import { JobsView } from "./JobsView.tsx";
 import { CareerAgentView } from "./CareerAgentView.tsx";
 
 export function DiscoverViewFrame() {
@@ -44,6 +48,22 @@ export function DiscoverViewFrame() {
 
   if (activeView === "learn") {
     return <LearnUpskillView />;
+  }
+
+  if (activeView === "build") {
+    return <BuildView />;
+  }
+
+  if (activeView === "opportunities") {
+    return <OpportunitiesView />;
+  }
+
+  if (activeView === "identity") {
+    return <ProfessionalIdentityView />;
+  }
+
+  if (activeView === "jobs") {
+    return <JobsView />;
   }
 
   if (activeView === "agent") {

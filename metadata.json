@@ -1,6 +1,6 @@
 {
-  "name": "CareerOS",
-  "description": "AI-powered career discovery and development platform for college students.",
+  "name": "Utkarsh CareerOS",
+  "description": "An AI-powered Career Intelligence Platform that helps people discover, plan, build and advance their careers.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

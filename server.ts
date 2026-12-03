@@ -29,6 +29,7 @@ import {
 } from "./server/discoverService.ts";
 import { CURATED_LEARNING_CATALOG } from "./src/data/learningCatalog.ts";
 import { validateLearningCatalog } from "./src/domain/catalogValidation.ts";
+import { executeMultiAgentAssessment } from "./server/multiAgent/orchestrator.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
@@ -198,6 +199,16 @@ async function createServer() {
       res.status(200).json(result);
     } catch (err) {
       sendApiError(res, "/api/agent/respond", err, "Unexpected server error while querying AI Career Agent.");
+    }
+  });
+
+  app.post("/api/assessment/run", async (req: Request, res: Response) => {
+    try {
+      const validatedProfile = validateRecommendProfileInput(req.body);
+      const runResult = await executeMultiAgentAssessment(validatedProfile);
+      res.status(200).json(runResult);
+    } catch (err) {
+      sendApiError(res, "/api/assessment/run", err, "Unexpected server error while executing multi-agent assessment.");
     }
   });
 

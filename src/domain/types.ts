@@ -313,6 +313,33 @@ export interface CareerState {
   exploredCareerIds: string[];
 }
 
+export interface ProjectItem {
+  id: string;
+  title: string;
+  description: string;
+  technologies: string[];
+  githubUrl: string;
+  status: "planning" | "in-progress" | "completed";
+  milestones: Array<{ id: string; title: string; done: boolean }>;
+}
+
+export interface JobApplicationItem {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  status: "applied" | "interview" | "selected" | "rejected";
+  appliedDate: string;
+  notes?: string;
+}
+
+export interface ProfessionalIdentityData {
+  resumeSummary: string;
+  coreSkills: string[];
+  linkedInHeadline: string;
+  interviewNotes: string;
+}
+
 export interface DiscoveryOutputs {
   recommendations: CareerRecommendation[];
   recommendationMethodology?: string;
@@ -325,6 +352,9 @@ export interface DiscoveryOutputs {
   completedActionIds?: string[];
   completedMilestoneTitles?: string[];
   completedProjectTitles?: string[];
+  projects?: ProjectItem[];
+  jobApplications?: JobApplicationItem[];
+  professionalIdentity?: ProfessionalIdentityData;
   profileDirtySinceLastRecommend: boolean;
 }
 

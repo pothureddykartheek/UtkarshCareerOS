@@ -26,7 +26,7 @@ import type { ProfileRepository } from "../repositories/ProfileRepository.ts";
 import { LocalStorageProfileRepository } from "../repositories/LocalStorageProfileRepository.ts";
 
 export type DiscoverSubView = "overview" | "explore" | "compare" | "skill-gaps";
-export type WorkspaceView = DiscoverSubView | "roadmap" | "learn" | "agent" | "intelligence";
+export type WorkspaceView = DiscoverSubView | "roadmap" | "learn" | "build" | "opportunities" | "identity" | "jobs" | "agent" | "intelligence";
 
 export interface DiscoverNavItem {
   id: DiscoverSubView;
@@ -46,17 +46,17 @@ export interface UpcomingModuleItem {
   label: string;
   statusLabel: "Coming Soon" | "Active";
   interactive: boolean;
-  viewId?: "roadmap" | "learn" | "agent" | "intelligence";
+  viewId?: "roadmap" | "learn" | "build" | "opportunities" | "identity" | "jobs" | "agent" | "intelligence";
 }
 
 export const UPCOMING_MODULES: UpcomingModuleItem[] = [
   { id: "intelligence", label: "Career Intelligence", statusLabel: "Active", interactive: true, viewId: "intelligence" },
   { id: "roadmap", label: "Roadmap", statusLabel: "Active", interactive: true, viewId: "roadmap" },
   { id: "learn", label: "Learn & Upskill", statusLabel: "Active", interactive: true, viewId: "learn" },
-  { id: "build", label: "Build & Showcase", statusLabel: "Coming Soon", interactive: false },
-  { id: "opportunities", label: "Opportunities", statusLabel: "Coming Soon", interactive: false },
-  { id: "identity", label: "Professional Identity", statusLabel: "Coming Soon", interactive: false },
-  { id: "jobs", label: "Internships & Jobs", statusLabel: "Coming Soon", interactive: false },
+  { id: "build", label: "Build & Showcase", statusLabel: "Active", interactive: true, viewId: "build" },
+  { id: "opportunities", label: "Opportunities", statusLabel: "Active", interactive: true, viewId: "opportunities" },
+  { id: "identity", label: "Professional Identity", statusLabel: "Active", interactive: true, viewId: "identity" },
+  { id: "jobs", label: "Internships & Jobs", statusLabel: "Active", interactive: true, viewId: "jobs" },
   { id: "agent", label: "AI Career Agent", statusLabel: "Active", interactive: true, viewId: "agent" },
 ];
 
@@ -108,6 +108,8 @@ export interface CareerOSContextValue {
   statusMessage: string | null;
   errorMessage: string | null;
   clearFeedback: () => void;
+  theme: "dark" | "light";
+  toggleTheme: () => void;
 }
 
 const CareerOSContext = createContext<CareerOSContextValue | null>(null);
@@ -191,6 +193,25 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved = localStorage.getItem("utkarsh_careeros_theme");
+    if (saved === "dark" || saved === "light") return saved;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+
+  useEffect(() => {
+    localStorage.setItem("utkarsh_careeros_theme", theme);
+    if (theme === "dark") {
+      document.documentElement.classList.add("dark");
+    } else {
+      document.documentElement.classList.remove("dark");
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -800,6 +821,8 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       statusMessage,
       errorMessage,
       clearFeedback,
+      theme,
+      toggleTheme,
     }),
     [
       profile,
@@ -844,6 +867,8 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       statusMessage,
       errorMessage,
       clearFeedback,
+      theme,
+      toggleTheme,
     ]
   );
 
