@@ -370,6 +370,278 @@ export interface ProfessionalIdentityData {
   interviewNotes: string;
 }
 
+export type ReportAgentId =
+  | "profile-analyst"
+  | "career-strategist"
+  | "roadmap-architect"
+  | "skill-coach"
+  | "opportunity-scout"
+  | "identity-coach"
+  | "action-planner";
+
+export type ReportProvenanceType =
+  | "live-ai"
+  | "mixed-ai-deterministic"
+  | "deterministic"
+  | "rule-based-fallback"
+  | "degraded-failed";
+
+export interface ReportSectionMeta {
+  sectionNumber: number;
+  title: string;
+  purpose: string;
+  contributingAgents: ReportAgentId[];
+  includesDeterministicCalculation: boolean;
+  upstreamInputs: string[];
+  dependencies: string[];
+  provenanceType: ReportProvenanceType;
+  provenanceLabel: string;
+  affectedByFailure: boolean;
+  affectedByFallback: boolean;
+  failedContributors: ReportAgentId[];
+  fallbackContributors: ReportAgentId[];
+  upstreamDegradedAgents: ReportAgentId[];
+  statusNote?: string;
+  sources: string[];
+}
+
+export interface ConsolidatedReportSections {
+  1: {
+    title: "Executive Career Summary";
+    content: string;
+    targetCareerId: string;
+    targetCareerTitle: string;
+    isPinned: boolean;
+    academicYearLabel: string;
+    readinessScore: number;
+    keyHighlights: string[];
+    immediateNextActions: Array<{ task: string; priority: "high" | "medium"; timeCommitment: string }>;
+    targetConflictNote: string | null;
+    meta: ReportSectionMeta;
+  };
+  2: {
+    title: "Student Profile Analysis";
+    data: {
+      profileSummary: string;
+      strengths: string[];
+      developmentAreas: string[];
+      interestClusters: string[];
+      workingStylePreferences: string[];
+      missingInformation: string[];
+      confidenceScore: number;
+    } | null;
+    profileSnapshot: {
+      fullName: string;
+      careerStage: string;
+      degreeProgram: string;
+      branch: string;
+      academicYearLabel: string;
+      weeklyHoursAvailable: number;
+      profileVersion: number;
+      targetCareerTitle: string;
+    };
+    meta: ReportSectionMeta;
+  };
+  3: {
+    title: "Strengths and Development Areas";
+    strengths: string[];
+    developmentAreas: string[];
+    interestClusters: string[];
+    workingStylePreferences: string[];
+    ratedSkillsSummary: {
+      intermediate: string[];
+      beginner: string[];
+      unratedCount: number;
+    };
+    missingInformation: string[];
+    meta: ReportSectionMeta;
+  };
+  4: {
+    title: "Ranked Career Recommendations";
+    recommendations: any[];
+    methodologyNote: string;
+    activeTargetCareerId: string;
+    meta: ReportSectionMeta;
+  };
+  5: {
+    title: "Career-Fit Explanations";
+    explanations: string[];
+    detailedFits: Array<{
+      careerId: string;
+      title: string;
+      sector: string;
+      matchScore: number;
+      isActiveTarget: boolean;
+      fitExplanation: string;
+      challenges: string[];
+      requiredQualifications: string[];
+      alternatives: string[];
+      honestTradeOff?: string;
+    }>;
+    methodologyNote: string;
+    targetVsTopRecommendationConflict: string | null;
+    meta: ReportSectionMeta;
+  };
+  6: {
+    title: "Readiness Assessment & Transparent Score";
+    score: number;
+    rationale: string;
+    targetCareerTitle: string;
+    categories: Array<{
+      key: string;
+      title: string;
+      score: number;
+      weight: number;
+      weightedScore: number;
+      maxScore: number;
+      statusText: string;
+      missingEvidence: string[];
+    }>;
+    missingEvidence: string[];
+    meta: ReportSectionMeta;
+  };
+  7: {
+    title: "Recommended Education and Career Pathways";
+    pathways: string[];
+    activeTrackPathway: {
+      targetCareerTitle: string;
+      pathwayType: string;
+      educationPathway: string[];
+      requiredQualifications: string[];
+      stageGuidance: {
+        stageName: string;
+        recommendedPathway: string;
+        keyEntranceExamsOrCredentials: string[];
+        immediateFocus: string;
+      } | null;
+      privateOpportunities: string[];
+      governmentOpportunities: string[];
+      officialExams: string[];
+      alternativeCareers: string[];
+    };
+    strategistAlternatives: string[];
+    meta: ReportSectionMeta;
+  };
+  8: {
+    title: "Short-, Medium- and Long-Term Roadmap";
+    roadmap: {
+      shortTerm: { timeframe: string; milestones: Array<{ title: string; criteria: string }> };
+      mediumTerm: { timeframe: string; milestones: Array<{ title: string; criteria: string }> };
+      longTerm: { timeframe: string; milestones: Array<{ title: string; criteria: string }> };
+      dependencies: string[];
+    } | null;
+    targetCareerTitle: string;
+    weeklyHoursAvailable: number;
+    meta: ReportSectionMeta;
+  };
+  9: {
+    title: "Skill-Gap Analysis";
+    skillGaps: {
+      currentVsRequired: Array<{
+        skillName: string;
+        currentLevel: string;
+        targetLevel: string;
+        gap: boolean;
+      }>;
+      prioritySkills: string[];
+      learningSequence: string[];
+      recommendedProjects: string[];
+    } | null;
+    targetCareerTitle: string;
+    meta: ReportSectionMeta;
+  };
+  10: {
+    title: "Learning Recommendations";
+    learningSequence: string[];
+    prioritySkills: string[];
+    weeklyHoursBudget: number;
+    curatedResources: Array<{
+      id: string;
+      title: string;
+      provider: string;
+      level: string;
+      cost: string;
+      url: string;
+      description: string;
+    }>;
+    meta: ReportSectionMeta;
+  };
+  11: {
+    title: "Project and Portfolio Recommendations";
+    projects: string[];
+    portfolioGuidance: string[];
+    catalogStarterProjects: string[];
+    academicYearLabel: string;
+    meta: ReportSectionMeta;
+  };
+  12: {
+    title: "Internship and Hackathon Opportunity Section";
+    opportunities: any[];
+    liveRetrievalStatus: string;
+    emptyNotice: string | null;
+    meta: ReportSectionMeta;
+  };
+  13: {
+    title: "Scholarship and Competition Recommendations";
+    scholarships: any[];
+    liveRetrievalStatus: string;
+    emptyNotice: string | null;
+    meta: ReportSectionMeta;
+  };
+  14: {
+    title: "Professional Identity Guidance";
+    identity: {
+      professionalIntroduction: string;
+      resumeRecommendations: string[];
+      linkedInHeadline: string;
+      portfolioRecommendations: string[];
+      interviewPriorities: string[];
+    } | null;
+    targetCareerTitle: string;
+    meta: ReportSectionMeta;
+  };
+  15: {
+    title: "First-Week Action Plan";
+    actionPlan: {
+      firstWeekPlan: Array<{ task: string; priority: "high" | "medium"; timeCommitment: string }>;
+      monthlyPriorities: string[];
+      weeklyTasks: Array<{ week: number; focus: string; tasks: string[] }>;
+    } | null;
+    weeklyHoursAvailable: number;
+    targetCareerTitle: string;
+    meta: ReportSectionMeta;
+  };
+  16: {
+    title: "Long-Term Milestones";
+    milestones: string[];
+    timeframe: string;
+    detailedMilestones: Array<{ title: string; criteria: string; completed: boolean }>;
+    monthlyPriorities: string[];
+    twelveMonthGoal: string;
+    dependencies: string[];
+    meta: ReportSectionMeta;
+  };
+  17: {
+    title: "Important Assumptions and Limitations";
+    limitations: string[];
+    assumptions: string[];
+    tradeOffs: string[];
+    unresolvedConflicts: string[];
+    dataSources: Array<{ category: string; detail: string; verificationNote: string }>;
+    affectedSectionsByFailure: Array<{
+      agentId: ReportAgentId;
+      reason: string;
+      affectedSectionNumbers: number[];
+    }>;
+    affectedSectionsByFallback: Array<{
+      agentId: ReportAgentId;
+      source: string;
+      affectedSectionNumbers: number[];
+    }>;
+    meta: ReportSectionMeta;
+  };
+}
+
 export interface MultiAgentAssessmentSnapshot {
   assessmentId: string;
   profileId: string;
@@ -409,14 +681,28 @@ export interface MultiAgentAssessmentSnapshot {
     modelsUsed: string[];
     fallbackAgents: string[];
     failedAgents: string[];
+    agentProvenance?: Record<
+      string,
+      {
+        source: AiExecutionSource;
+        isAiGenerated: boolean;
+        modelUsed: string | null;
+        fallbackUsed: boolean;
+        fallbackReason?: string;
+      }
+    >;
   };
   consolidatedReport?: {
     assessmentId: string;
+    profileId?: string;
     targetCareerId?: string | null;
     targetCareerTitle?: string | null;
     profileVersion?: number;
     academicYear?: AcademicYear;
+    careerStage?: CareerStage;
     generatedAt: string;
+    generationContext?: GenerationMetadata;
+    agentStatuses?: Record<string, string>;
     warnings: string[];
     aiSummary?: {
       completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
@@ -428,8 +714,18 @@ export interface MultiAgentAssessmentSnapshot {
       modelsUsed: string[];
       fallbackAgents: string[];
       failedAgents: string[];
+      agentProvenance?: Record<
+        string,
+        {
+          source: AiExecutionSource;
+          isAiGenerated: boolean;
+          modelUsed: string | null;
+          fallbackUsed: boolean;
+          fallbackReason?: string;
+        }
+      >;
     };
-    sections: Record<number, any>;
+    sections: ConsolidatedReportSections;
   };
   generationContext?: GenerationMetadata;
   startedAt: string;

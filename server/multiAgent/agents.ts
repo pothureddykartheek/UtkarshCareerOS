@@ -53,6 +53,7 @@ interface CuratedOpportunityPoolRecord {
   verificationStatus: "verified" | "unverified";
   verificationEvidence: string;
   lastVerifiedDate: string | null;
+  relatedCareerIds: string[];
 }
 
 const VERIFIED_OPPORTUNITY_POOL: CuratedOpportunityPoolRecord[] = [
@@ -77,6 +78,7 @@ const VERIFIED_OPPORTUNITY_POOL: CuratedOpportunityPoolRecord[] = [
     verificationStatus: entry.verificationStatus,
     verificationEvidence: entry.verificationEvidence,
     lastVerifiedDate: entry.lastVerifiedDate,
+    relatedCareerIds: [...entry.relatedCareerIds],
   })),
 ];
 
@@ -593,15 +595,17 @@ export async function runRoadmapArchitect(
 ): Promise<AgentResponseEnvelope<RoadmapArchitectResult>> {
   const startedAt = Date.now();
   const activeTarget = resolveAuthoritativeTargetCareer(profile);
-  const topCareer = activeTarget.isPinned
-    ? activeTarget.track.title
-    : strategistResult.rankedCareers[0]?.title || activeTarget.track.title;
+  const topCareer = activeTarget.track.title;
+  const strategistTopTitle = strategistResult.rankedCareers[0]?.title;
   const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const execution = await executeStructuredGeminiWithFallback<RoadmapArchitectResult>({
     featureName: "agent-roadmap-architect",
     prompt: [
       `Design a realistic short-, medium-, and long-term roadmap for the student's active target career "${topCareer}" tailored to ${profile.identity.weeklyHoursAvailable} hours/week, stage "${profile.careerStage}", and academic year "${yearLabel}".`,
+      strategistTopTitle && strategistTopTitle !== topCareer
+        ? `Note: Career Strategist ranked "${strategistTopTitle}" highest exploratory fit, but keep milestones anchored on active target "${topCareer}".`
+        : "Ensure milestones reinforce the top ranked career direction.",
       "Each horizon must include concrete measurable milestones with verifiable completion criteria appropriate for their current academic year (never emit 1st-year guidance for a 2nd/3rd/4th-year learner).",
       "",
       "UPSTREAM CAREER STRATEGIST OUTPUT:",
@@ -909,11 +913,24 @@ export async function runOpportunityScout(
     validateAndParse: parseOpportunityScoutResponse,
     buildRuleBasedFallback: () => {
       const checkedAt = new Date().toISOString();
+      const activeTarget = resolveAuthoritativeTargetCareer(profile);
       const verifiedOnly = VERIFIED_OPPORTUNITY_POOL.filter(
         (rec) => rec.verificationStatus === "verified"
-      );
+      ).sort((a, b) => {
+        const aMatch = a.relatedCareerIds.includes(activeTarget.careerId) ? 1 : 0;
+        const bMatch = b.relatedCareerIds.includes(activeTarget.careerId) ? 1 : 0;
+        return bMatch - aMatch;
+      });
+      const hackathonOrIntern = verifiedOnly
+        .filter((rec) => rec.category === "Hackathon" || rec.category === "Internship")
+        .slice(0, 2);
+      const competitionOrWorkshop = verifiedOnly
+        .filter((rec) => rec.category !== "Hackathon" && rec.category !== "Internship")
+        .slice(0, 2);
+      const combined = [...hackathonOrIntern, ...competitionOrWorkshop];
+      const fallbackSelection = combined.length > 0 ? combined : verifiedOnly.slice(0, 3);
       return {
-        opportunities: verifiedOnly.slice(0, 3).map((rec) => ({
+        opportunities: fallbackSelection.map((rec) => ({
           id: rec.id,
           name: rec.name,
           organizer: rec.organizer,
@@ -1011,9 +1028,7 @@ export async function runIdentityCoach(
 ): Promise<AgentResponseEnvelope<IdentityCoachResult>> {
   const startedAt = Date.now();
   const activeTarget = resolveAuthoritativeTargetCareer(profile);
-  const topCareer = activeTarget.isPinned
-    ? activeTarget.track.title
-    : strategistResult.rankedCareers[0]?.title || activeTarget.track.title;
+  const topCareer = activeTarget.track.title;
   const yearLabel = formatAcademicYearLabel(profile.identity.academicYear);
 
   const execution = await executeStructuredGeminiWithFallback<IdentityCoachResult>({
@@ -1151,9 +1166,7 @@ export async function runActionPlanner(
   const startedAt = Date.now();
   const hours = profile.identity.weeklyHoursAvailable;
   const activeTarget = resolveAuthoritativeTargetCareer(profile);
-  const targetTitle = activeTarget.isPinned
-    ? activeTarget.track.title
-    : strategist.rankedCareers[0]?.title || activeTarget.track.title;
+  const targetTitle = activeTarget.track.title;
 
   const execution = await executeStructuredGeminiWithFallback<ActionPlannerResult>({
     featureName: "agent-action-planner",

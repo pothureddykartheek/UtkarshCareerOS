@@ -1,5 +1,13 @@
 import type { AiExecutionMetadata, AiExecutionSource, GenerationMetadata } from "../../src/domain/aiTypes.ts";
-import type { AcademicYear, CareerStage } from "../../src/domain/types.ts";
+import type {
+  AcademicYear,
+  CareerStage,
+  ConsolidatedReportSections,
+  ReportProvenanceType,
+  ReportSectionMeta,
+} from "../../src/domain/types.ts";
+
+export type { ReportProvenanceType, ReportSectionMeta, ConsolidatedReportSections };
 
 export type AgentId =
   | "profile-analyst"
@@ -131,25 +139,7 @@ export interface ConsolidatedCareerReport {
   careerStage: CareerStage;
   generatedAt: string;
   generationContext?: GenerationMetadata;
-  sections: {
-    1: { title: "Executive Career Summary"; content: string };
-    2: { title: "Student Profile Analysis"; data: ProfileAnalystResult | null };
-    3: { title: "Strengths and Development Areas"; strengths: string[]; developmentAreas: string[] };
-    4: { title: "Ranked Career Recommendations"; recommendations: any[] };
-    5: { title: "Career-Fit Explanations"; explanations: string[] };
-    6: { title: "Readiness Assessment & Transparent Score"; score: number; rationale: string };
-    7: { title: "Recommended Education and Career Pathways"; pathways: string[] };
-    8: { title: "Short-, Medium- and Long-Term Roadmap"; roadmap: RoadmapArchitectResult | null };
-    9: { title: "Skill-Gap Analysis"; skillGaps: SkillCoachResult | null };
-    10: { title: "Learning Recommendations"; learningSequence: string[] };
-    11: { title: "Project and Portfolio Recommendations"; projects: string[] };
-    12: { title: "Internship and Hackathon Opportunity Section"; opportunities: any[] };
-    13: { title: "Scholarship and Competition Recommendations"; scholarships: any[] };
-    14: { title: "Professional Identity Guidance"; identity: IdentityCoachResult | null };
-    15: { title: "First-Week Action Plan"; actionPlan: ActionPlannerResult | null };
-    16: { title: "Long-Term Milestones"; milestones: string[] };
-    17: { title: "Important Assumptions and Limitations"; limitations: string[] };
-  };
+  sections: ConsolidatedReportSections;
   agentStatuses: Record<AgentId, AgentStatus>;
   aiSummary?: AssessmentAiSummary;
   warnings: string[];

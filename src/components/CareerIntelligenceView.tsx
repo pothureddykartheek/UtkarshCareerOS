@@ -28,6 +28,7 @@ import {
 import { CAREER_CATALOG, getCareerTrackById } from "../data/careerCatalog.ts";
 import { checkOutputStaleness, formatAcademicYearLabel } from "../domain/profileSync.ts";
 import { AiProviderStatusBadge } from "./AiProvenanceBanner.tsx";
+import { ConsolidatedCareerReportView } from "./ConsolidatedCareerReportView.tsx";
 
 export function CareerIntelligenceView() {
   const {
@@ -774,11 +775,14 @@ export function CareerIntelligenceView() {
                       </h3>
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                         {agentEntries.map((env) => {
-                          const isAi = Boolean(env.aiMeta?.isAiGenerated);
+                          const isFailed = env.status === "failed" || !env.result;
+                          const isAi = !isFailed && Boolean(env.aiMeta?.isAiGenerated);
                           return (
                             <div
                               key={env.agentId}
-                              className="rounded-xl border border-slate-800 bg-[#0B1221] p-4 space-y-2 text-xs"
+                              className={`rounded-xl border bg-[#0B1221] p-4 space-y-2 text-xs ${
+                                isFailed ? "border-rose-500/45" : "border-slate-800"
+                              }`}
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-mono font-semibold text-white">
@@ -786,23 +790,39 @@ export function CareerIntelligenceView() {
                                 </span>
                                 <span
                                   className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                                    isAi
-                                      ? "bg-emerald-500/20 text-emerald-300"
-                                      : "bg-amber-500/20 text-amber-300"
+                                    isFailed
+                                      ? "bg-rose-500/20 text-rose-300"
+                                      : isAi
+                                        ? "bg-emerald-500/20 text-emerald-300"
+                                        : "bg-amber-500/20 text-amber-300"
                                   }`}
                                 >
-                                  {isAi ? "AI-Generated" : "Fallback (Not AI)"}
+                                  {isFailed
+                                    ? "Failed"
+                                    : isAi
+                                      ? "AI-Generated"
+                                      : "Fallback (Not AI)"}
                                 </span>
                               </div>
                               <div className="text-[11px] text-slate-400">
-                                Provider: <span className="text-slate-200">{env.aiMeta?.source ?? "unknown"}</span>
+                                Provider:{" "}
+                                <span className="text-slate-200">
+                                  {isFailed ? "unavailable" : env.aiMeta?.source ?? "unknown"}
+                                </span>
                               </div>
                               <div className="text-[11px] text-slate-400">
                                 Model:{" "}
                                 <span className="font-mono text-slate-200">
-                                  {env.aiMeta?.modelUsed ?? "rule-based-fallback"}
+                                  {isFailed
+                                    ? "none (failed)"
+                                    : env.aiMeta?.modelUsed ?? "rule-based-fallback"}
                                 </span>
                               </div>
+                              {isFailed && env.error && (
+                                <div className="text-[11px] text-rose-300 leading-snug">
+                                  Error: {env.error}
+                                </div>
+                              )}
                               {typeof env.durationMs === "number" && (
                                 <div className="text-[11px] text-slate-500 font-mono">
                                   Duration: {env.durationMs}ms
@@ -814,87 +834,16 @@ export function CareerIntelligenceView() {
                       </div>
                     </div>
 
-                    {/* Consolidated Report Highlights */}
+                    {/* Full Navigable 17-Section Consolidated Career Report */}
                     {report && (
-                      <div className="rounded-xl border border-slate-800 bg-[#111B2E] p-6 space-y-4">
-                        <h3 className="text-base font-bold text-white">
-                          Consolidated Intelligence Summary (17 Report Sections)
-                        </h3>
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          {report.sections[1]?.content}
-                        </p>
-                        {Array.isArray(report.sections[4]?.recommendations) &&
-                          report.sections[4].recommendations.length > 0 && (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-                              {report.sections[4].recommendations.map((rec: any) => (
-                                <div
-                                  key={rec.careerId}
-                                  className="p-3.5 rounded-xl border border-slate-800 bg-[#0B1221] space-y-1 text-xs"
-                                >
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-bold text-white">{rec.title}</span>
-                                    <span className="font-mono text-emerald-400">
-                                      {rec.matchScore}%
-                                    </span>
-                                  </div>
-                                  <p className="text-slate-400 leading-relaxed">
-                                    {rec.fitExplanation}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        {(() => {
-                          const allOpps = [
-                            ...(report.sections[12]?.opportunities ?? []),
-                            ...(report.sections[13]?.scholarships ?? []),
-                          ];
-                          if (allOpps.length === 0) return null;
-                          return (
-                            <div className="pt-3 border-t border-slate-800/80 space-y-2">
-                              <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                                Opportunity Scout Matches ({allOpps.length})
-                              </h4>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                {allOpps.map((opp: any) => (
-                                  <div
-                                    key={opp.id}
-                                    className="p-3 rounded-xl border border-slate-800 bg-[#0B1221] space-y-1 text-xs"
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-bold text-white">{opp.name}</span>
-                                      <span
-                                        className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                                          opp.verificationStatus === "verified"
-                                            ? "bg-emerald-500/20 text-emerald-300"
-                                            : opp.verificationStatus === "unverified"
-                                              ? "bg-amber-500/20 text-amber-300"
-                                              : "bg-purple-500/20 text-purple-200"
-                                        }`}
-                                      >
-                                        {opp.verificationStatus === "verified"
-                                          ? "Verified"
-                                          : opp.verificationStatus === "unverified"
-                                            ? "Unverified"
-                                            : "Sample"}
-                                      </span>
-                                    </div>
-                                    <div className="text-[11px] text-slate-400">
-                                      Organizer: {opp.organizer ?? "Not confirmed"} · Deadline:{" "}
-                                      {opp.deadline ?? "Not confirmed"}
-                                    </div>
-                                    {opp.lastVerifiedDate && (
-                                      <div className="text-[11px] text-slate-500 font-mono">
-                                        Last verified: {opp.lastVerifiedDate}
-                                      </div>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </div>
+                      <ConsolidatedCareerReportView
+                        report={report}
+                        isStale={assessmentStaleness.isStale}
+                        staleReason={assessmentStaleness.reason}
+                        loading={multiAgentLoading}
+                        onRerun={() => void runMultiAgentAssessment()}
+                        onSelectTargetCareer={setTargetCareer}
+                      />
                     )}
                   </>
                 );
