@@ -12,14 +12,15 @@ import type {
   CareerAgentResponse,
   AiExecutionMetadata,
 } from "../src/domain/aiTypes.ts";
-import type {
-  CareerRecommendation,
-  SkillCategory,
-  SkillGapItem,
-  SkillGapReport,
-  SkillGapStatus,
-  SkillProficiency,
-  StudentProfile,
+import {
+  createDefaultStudentProfile,
+  type CareerRecommendation,
+  type SkillCategory,
+  type SkillGapItem,
+  type SkillGapReport,
+  type SkillGapStatus,
+  type SkillProficiency,
+  type StudentProfile,
 } from "../src/domain/types.ts";
 
 export class DiscoverValidationError extends Error {
@@ -69,22 +70,26 @@ function asNonEmptyStrings(raw: unknown, maxItems: number): string[] {
     .slice(0, maxItems);
 }
 
-function parseJsonObject(rawText: string, featureLabel: string): Record<string, unknown> {
+export function parseJsonObject(rawText: string, featureLabel: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(candidate);
   } catch {
     throw new DiscoverUpstreamError(
       422,
       "MALFORMED_AI_RESPONSE",
-      `Gemini returned malformed JSON for ${featureLabel}.`
+      `AI provider returned malformed JSON for ${featureLabel}.`
     );
   }
   if (!isPlainObject(parsed)) {
     throw new DiscoverUpstreamError(
       422,
       "MALFORMED_AI_RESPONSE",
-      `Gemini response structure for ${featureLabel} was not a JSON object.`
+      `AI provider response structure for ${featureLabel} was not a JSON object.`
     );
   }
   return parsed;
@@ -147,7 +152,48 @@ export function validateRecommendProfileInput(body: unknown): StudentProfile {
     throw new DiscoverValidationError("Invalid student profile for career matching.", details);
   }
 
-  return candidate as unknown as StudentProfile;
+  const base = createDefaultStudentProfile({
+    id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id : undefined,
+  });
+
+  return {
+    ...base,
+    ...(candidate as Partial<StudentProfile>),
+    identity: {
+      ...base.identity,
+      ...(isPlainObject(candidate.identity) ? (candidate.identity as Partial<StudentProfile["identity"]>) : {}),
+    },
+    discoveryTraits: {
+      ...base.discoveryTraits,
+      ...(isPlainObject(candidate.discoveryTraits)
+        ? (candidate.discoveryTraits as Partial<StudentProfile["discoveryTraits"]>)
+        : {}),
+    },
+    careerState: {
+      ...base.careerState,
+      ...(isPlainObject(candidate.careerState)
+        ? (candidate.careerState as Partial<StudentProfile["careerState"]>)
+        : {}),
+    },
+    discoveryOutputs: {
+      ...base.discoveryOutputs,
+      ...(isPlainObject(candidate.discoveryOutputs)
+        ? (candidate.discoveryOutputs as Partial<StudentProfile["discoveryOutputs"]>)
+        : {}),
+    },
+    stageData: {
+      ...base.stageData,
+      ...(isPlainObject(candidate.stageData)
+        ? (candidate.stageData as Partial<StudentProfile["stageData"]>)
+        : {}),
+    },
+    moduleProgress: {
+      ...base.moduleProgress,
+      ...(isPlainObject(candidate.moduleProgress)
+        ? (candidate.moduleProgress as Partial<StudentProfile["moduleProgress"]>)
+        : {}),
+    },
+  };
 }
 
 export function validateSkillGapRequest(body: unknown): {

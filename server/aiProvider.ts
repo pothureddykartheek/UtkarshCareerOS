@@ -31,6 +31,7 @@ export interface OpenAiCompatibleClientLike {
     systemInstruction: string;
     prompt: string;
     headers?: Record<string, string>;
+    timeoutMs?: number;
   }): Promise<string>;
 }
 
@@ -53,6 +54,7 @@ export interface StructuredAiProviderOptions<T> {
   maxAttemptsPerModel?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
+  timeoutMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
   logger?: (level: "info" | "warn" | "error", message: string) => void;
@@ -65,6 +67,7 @@ export interface StructuredAiExecutionResult<T> {
 
 export interface ClassifiedAiError {
   code: string;
+  httpStatus?: number;
   retryable: boolean;
   permanentAccountOrRequestError: boolean;
   retryAfterMs: number | null;
@@ -74,9 +77,63 @@ export interface ClassifiedAiError {
 const DEFAULT_BASE_BACKOFF_MS = 450;
 const DEFAULT_MAX_BACKOFF_MS = 4500;
 const DEFAULT_MAX_ATTEMPTS_PER_MODEL = 2;
+const DEFAULT_PROVIDER_TIMEOUT_MS = 15_000;
+
+let lastExecutionSnapshot: {
+  featureName: string;
+  source: AiExecutionSource;
+  isAiGenerated: boolean;
+  modelUsed: string | null;
+  fallbackUsed: boolean;
+  errorCode?: string;
+  timestamp: string;
+} | null = null;
+
+export function getLastAiExecutionSnapshot() {
+  return lastExecutionSnapshot;
+}
+
+function recordLastExecution(
+  featureName: string,
+  meta: AiExecutionMetadata,
+  errorCode?: string
+): void {
+  lastExecutionSnapshot = {
+    featureName,
+    source: meta.source,
+    isAiGenerated: meta.isAiGenerated,
+    modelUsed: meta.modelUsed,
+    fallbackUsed: meta.fallbackUsed,
+    errorCode,
+    timestamp: new Date().toISOString(),
+  };
+}
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runWithTimeout<R>(
+  promise: Promise<R>,
+  timeoutMs: number,
+  label: string
+): Promise<R> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`TIMEOUT: ${label} exceeded ${timeoutMs}ms.`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function extractRetryAfterMs(err: unknown): number | null {
@@ -146,13 +203,28 @@ function parseRetryAfterHeader(raw: string | null): number | null {
   return null;
 }
 
+function extractHttpStatus(err: unknown, safeMsg: string): number | undefined {
+  if (err && typeof err === "object") {
+    const obj = err as { status?: unknown; statusCode?: unknown };
+    const candidate = obj.status ?? obj.statusCode;
+    if (typeof candidate === "number" && candidate >= 100 && candidate <= 599) {
+      return candidate;
+    }
+  }
+  const match = safeMsg.match(/\b(400|401|403|404|422|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAiError {
   const safeMsg = redactSensitiveText(err);
   const lower = safeMsg.toLowerCase();
   const retryAfterMs = extractRetryAfterMs(err);
+  const httpStatus = extractHttpStatus(err, safeMsg);
 
   if (
     safeMsg.includes("API_KEY_INVALID") ||
+    httpStatus === 401 ||
+    httpStatus === 403 ||
     /\b(401|403)\b/.test(safeMsg) ||
     lower.includes("unauthorized") ||
     lower.includes("forbidden") ||
@@ -162,6 +234,7 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
   ) {
     return {
       code: "API_KEY_INVALID",
+      httpStatus: httpStatus ?? 401,
       retryable: false,
       permanentAccountOrRequestError: true,
       retryAfterMs: null,
@@ -169,9 +242,10 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
     };
   }
 
-  if (safeMsg.includes("NOT_FOUND") || /\b404\b/.test(safeMsg)) {
+  if (safeMsg.includes("NOT_FOUND") || httpStatus === 404 || /\b404\b/.test(safeMsg)) {
     return {
       code: "MODEL_NOT_FOUND",
+      httpStatus: 404,
       retryable: false,
       permanentAccountOrRequestError: false,
       retryAfterMs: null,
@@ -179,9 +253,15 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
     };
   }
 
-  if (safeMsg.includes("MALFORMED_AI_RESPONSE")) {
+  if (
+    safeMsg.includes("MALFORMED_AI_RESPONSE") ||
+    lower.includes("empty or malformed") ||
+    lower.includes("malformed json") ||
+    lower.includes("not a json object")
+  ) {
     return {
       code: "MALFORMED_AI_RESPONSE",
+      httpStatus: httpStatus ?? 422,
       retryable: true,
       permanentAccountOrRequestError: false,
       retryAfterMs: null,
@@ -189,7 +269,23 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
     };
   }
 
-  if (safeMsg.includes("RESOURCE_EXHAUSTED") || /\b429\b/.test(safeMsg)) {
+  if (
+    safeMsg.includes("TIMEOUT") ||
+    lower.includes("timed out") ||
+    lower.includes("aborterror") ||
+    lower.includes("aborted")
+  ) {
+    return {
+      code: "TIMEOUT",
+      httpStatus: 504,
+      retryable: true,
+      permanentAccountOrRequestError: false,
+      retryAfterMs: null,
+      publicReason: `${providerName} request timed out before completing.`,
+    };
+  }
+
+  if (safeMsg.includes("RESOURCE_EXHAUSTED") || httpStatus === 429 || /\b429\b/.test(safeMsg)) {
     const isDailyQuota =
       /GenerateRequestsPerDay|RequestsPerDay|requests per day|free_tier_requests|quota exceeded/i.test(
         safeMsg
@@ -197,6 +293,7 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
 
     return {
       code: "RESOURCE_EXHAUSTED",
+      httpStatus: 429,
       retryable: !isDailyQuota,
       permanentAccountOrRequestError: false,
       retryAfterMs,
@@ -208,16 +305,18 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
 
   if (
     safeMsg.includes("UNAVAILABLE") ||
-    /\b503\b/.test(safeMsg) ||
-    /\b502\b/.test(safeMsg) ||
-    /\b504\b/.test(safeMsg) ||
-    /\b500\b/.test(safeMsg) ||
+    httpStatus === 503 ||
+    httpStatus === 502 ||
+    httpStatus === 504 ||
+    httpStatus === 500 ||
+    /\b(500|502|503|504)\b/.test(safeMsg) ||
     lower.includes("etimedout") ||
     lower.includes("econnreset") ||
     lower.includes("fetch failed")
   ) {
     return {
       code: "SERVICE_UNAVAILABLE",
+      httpStatus: httpStatus ?? 503,
       retryable: true,
       permanentAccountOrRequestError: false,
       retryAfterMs,
@@ -227,6 +326,7 @@ export function classifyAiError(err: unknown, providerName = "AI"): ClassifiedAi
 
   return {
     code: "AI_REQUEST_FAILED",
+    httpStatus,
     retryable: false,
     permanentAccountOrRequestError: false,
     retryAfterMs: null,
@@ -254,6 +354,29 @@ export function computeRetryDelayMs(
   return computed;
 }
 
+function describeResponseSchema(schema: unknown, depth = 0): string {
+  if (!schema || typeof schema !== "object") return "any";
+  const node = schema as Record<string, unknown>;
+  const rawType = typeof node.type === "string" ? node.type.toUpperCase() : "ANY";
+  const desc = typeof node.description === "string" && node.description.trim() ? ` (${node.description.trim()})` : "";
+
+  if (rawType === "OBJECT" && node.properties && typeof node.properties === "object") {
+    if (depth > 4) return "object";
+    const requiredSet = new Set(Array.isArray(node.required) ? node.required.map(String) : []);
+    const props = Object.entries(node.properties as Record<string, unknown>).map(([k, v]) => {
+      const req = requiredSet.has(k) ? " [required]" : "";
+      return `${"  ".repeat(depth + 1)}"${k}"${req}: ${describeResponseSchema(v, depth + 1)}`;
+    });
+    return `{\n${props.join(",\n")}\n${"  ".repeat(depth)}}`;
+  }
+
+  if (rawType === "ARRAY") {
+    return `Array<${describeResponseSchema(node.items, depth)}>`;
+  }
+
+  return `${rawType.toLowerCase()}${desc}`;
+}
+
 export async function defaultOpenAiCompatibleChatCompletion(params: {
   url: string;
   apiKey: string;
@@ -261,44 +384,59 @@ export async function defaultOpenAiCompatibleChatCompletion(params: {
   systemInstruction: string;
   prompt: string;
   headers?: Record<string, string>;
+  timeoutMs?: number;
 }): Promise<string> {
-  const response = await fetch(params.url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${params.apiKey}`,
-      ...params.headers,
-    },
-    body: JSON.stringify({
-      model: params.model,
-      messages: [
-        { role: "system", content: params.systemInstruction },
-        { role: "user", content: params.prompt },
-      ],
-      response_format: { type: "json_object" },
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutMs = params.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`TIMEOUT: Request to ${params.model} exceeded ${timeoutMs}ms.`));
+  }, timeoutMs);
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`HTTP ${response.status}: ${errText}`);
+  try {
+    const response = await fetch(params.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.apiKey}`,
+        ...params.headers,
+      },
+      body: JSON.stringify({
+        model: params.model,
+        messages: [
+          { role: "system", content: params.systemInstruction },
+          { role: "user", content: params.prompt },
+        ],
+        response_format: { type: "json_object" },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      const err = new Error(`HTTP ${response.status}: ${errText}`) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+
+    const json = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+
+    const content = json.choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("MALFORMED_AI_RESPONSE: Provider returned empty or malformed chat completion content.");
+    }
+
+    return content.trim();
+  } finally {
+    clearTimeout(timer);
   }
-
-  const json = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-
-  const content = json.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    throw new Error("Provider returned empty or malformed chat completion content.");
-  }
-
-  return content.trim();
 }
 
 export async function executeStructuredGeminiWithFallback<T>(
   options: StructuredAiProviderOptions<T>
 ): Promise<StructuredAiExecutionResult<T>> {
+  const overallStart = Date.now();
   const primaryModel = options.primaryModel ?? getConfiguredGeminiModel();
   const rawSecondary =
     options.secondaryModel !== undefined
@@ -315,6 +453,7 @@ export async function executeStructuredGeminiWithFallback<T>(
   const maxAttemptsPerModel = Math.max(1, options.maxAttemptsPerModel ?? DEFAULT_MAX_ATTEMPTS_PER_MODEL);
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
 
   const log =
     options.logger ??
@@ -325,6 +464,7 @@ export async function executeStructuredGeminiWithFallback<T>(
     });
 
   const attempts: AiExecutionAttempt[] = [];
+  let lastErrorCode: string | undefined;
 
   // 1. Gemini Primary & Secondary
   const geminiKeyAvailable =
@@ -349,6 +489,7 @@ export async function executeStructuredGeminiWithFallback<T>(
       for (const candidate of modelChain) {
         let retriedCount = 0;
         let modelError: ClassifiedAiError | null = null;
+        const modelStart = Date.now();
 
         for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
           try {
@@ -361,11 +502,15 @@ export async function executeStructuredGeminiWithFallback<T>(
               config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
             }
 
-            const response = await client.models.generateContent({
-              model: candidate.model,
-              contents: options.prompt,
-              config,
-            });
+            const response = await runWithTimeout(
+              client.models.generateContent({
+                model: candidate.model,
+                contents: options.prompt,
+                config,
+              }),
+              timeoutMs,
+              `Gemini:${candidate.model}`
+            );
 
             const rawText = (response.text ?? "").trim();
             const parsed = options.validateAndParse(rawText);
@@ -374,34 +519,37 @@ export async function executeStructuredGeminiWithFallback<T>(
               target: candidate.target,
               model: candidate.model,
               succeeded: true,
+              durationMs: Date.now() - modelStart,
               retriedCount,
             });
 
             const source: AiExecutionSource =
               candidate.target === "primary" ? "gemini-primary" : "gemini-secondary";
 
-            return {
-              data: parsed,
-              aiMeta: {
-                source,
-                isAiGenerated: true,
-                modelUsed: candidate.model,
-                primaryModel,
-                secondaryModel,
-                groqModel,
-                openrouterModel,
-                fallbackUsed: candidate.target === "secondary",
-                fallbackReason:
-                  candidate.target === "secondary" && lastGeminiClassified
-                    ? `Primary Gemini model failed (${lastGeminiClassified.code}); fulfilled by secondary Gemini model.`
-                    : undefined,
-                attempts,
-              },
+            const aiMeta: AiExecutionMetadata = {
+              source,
+              isAiGenerated: true,
+              modelUsed: candidate.model,
+              primaryModel,
+              secondaryModel,
+              groqModel,
+              openrouterModel,
+              fallbackUsed: candidate.target === "secondary",
+              fallbackReason:
+                candidate.target === "secondary" && lastGeminiClassified
+                  ? `Primary Gemini model failed (${lastGeminiClassified.code}); fulfilled by secondary Gemini model.`
+                  : undefined,
+              durationMs: Date.now() - overallStart,
+              attempts,
             };
+
+            recordLastExecution(options.featureName, aiMeta);
+            return { data: parsed, aiMeta };
           } catch (err) {
             const classified = classifyAiError(err, "Gemini");
             modelError = classified;
             lastGeminiClassified = classified;
+            lastErrorCode = classified.code;
 
             log(
               "info",
@@ -431,6 +579,8 @@ export async function executeStructuredGeminiWithFallback<T>(
           model: candidate.model,
           succeeded: false,
           errorCode: modelError?.code ?? "GEMINI_REQUEST_FAILED",
+          httpStatus: modelError?.httpStatus,
+          durationMs: Date.now() - modelStart,
           retriedCount,
         });
 
@@ -440,6 +590,13 @@ export async function executeStructuredGeminiWithFallback<T>(
       }
     }
   }
+
+  const openAiSystemInstruction = [
+    options.systemInstruction,
+    "",
+    "STRICT JSON OUTPUT CONTRACT (return ONLY a single valid JSON object matching these exact field names and types; no markdown fences):",
+    describeResponseSchema(options.responseSchema),
+  ].join("\n");
 
   // 2. Groq
   const groqKeyAvailable =
@@ -453,16 +610,22 @@ export async function executeStructuredGeminiWithFallback<T>(
 
     let retriedCount = 0;
     let groqError: ClassifiedAiError | null = null;
+    const groqStart = Date.now();
 
     for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
       try {
-        const rawText = await openAiClient.chatCompletion({
-          url: "https://api.groq.com/openai/v1/chat/completions",
-          apiKey: groqApiKey,
-          model: groqModel,
-          systemInstruction: options.systemInstruction,
-          prompt: options.prompt,
-        });
+        const rawText = await runWithTimeout(
+          openAiClient.chatCompletion({
+            url: "https://api.groq.com/openai/v1/chat/completions",
+            apiKey: groqApiKey,
+            model: groqModel,
+            systemInstruction: openAiSystemInstruction,
+            prompt: options.prompt,
+            timeoutMs,
+          }),
+          timeoutMs,
+          `Groq:${groqModel}`
+        );
 
         const parsed = options.validateAndParse(rawText);
 
@@ -470,27 +633,30 @@ export async function executeStructuredGeminiWithFallback<T>(
           target: "groq",
           model: groqModel,
           succeeded: true,
+          durationMs: Date.now() - groqStart,
           retriedCount,
         });
 
-        return {
-          data: parsed,
-          aiMeta: {
-            source: "groq",
-            isAiGenerated: true,
-            modelUsed: groqModel,
-            primaryModel,
-            secondaryModel,
-            groqModel,
-            openrouterModel,
-            fallbackUsed: true,
-            fallbackReason: "Gemini models unavailable; fulfilled by Groq secondary provider.",
-            attempts,
-          },
+        const aiMeta: AiExecutionMetadata = {
+          source: "groq",
+          isAiGenerated: true,
+          modelUsed: groqModel,
+          primaryModel,
+          secondaryModel,
+          groqModel,
+          openrouterModel,
+          fallbackUsed: true,
+          fallbackReason: "Gemini models unavailable; fulfilled by Groq secondary provider.",
+          durationMs: Date.now() - overallStart,
+          attempts,
         };
+
+        recordLastExecution(options.featureName, aiMeta);
+        return { data: parsed, aiMeta };
       } catch (err) {
         const classified = classifyAiError(err, "Groq");
         groqError = classified;
+        lastErrorCode = classified.code;
 
         log(
           "info",
@@ -520,6 +686,8 @@ export async function executeStructuredGeminiWithFallback<T>(
       model: groqModel,
       succeeded: false,
       errorCode: groqError?.code ?? "GROQ_REQUEST_FAILED",
+      httpStatus: groqError?.httpStatus,
+      durationMs: Date.now() - groqStart,
       retriedCount,
     });
   }
@@ -539,20 +707,26 @@ export async function executeStructuredGeminiWithFallback<T>(
     const appUrl = process.env.APP_URL?.trim() || "https://careeros.app";
     let retriedCount = 0;
     let openrouterError: ClassifiedAiError | null = null;
+    const orStart = Date.now();
 
     for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
       try {
-        const rawText = await openAiClient.chatCompletion({
-          url: "https://openrouter.ai/api/v1/chat/completions",
-          apiKey: openrouterApiKey,
-          model: openrouterModel,
-          systemInstruction: options.systemInstruction,
-          prompt: options.prompt,
-          headers: {
-            "HTTP-Referer": appUrl,
-            "X-Title": "CareerOS",
-          },
-        });
+        const rawText = await runWithTimeout(
+          openAiClient.chatCompletion({
+            url: "https://openrouter.ai/api/v1/chat/completions",
+            apiKey: openrouterApiKey,
+            model: openrouterModel,
+            systemInstruction: openAiSystemInstruction,
+            prompt: options.prompt,
+            headers: {
+              "HTTP-Referer": appUrl,
+              "X-Title": "Utkarsh CareerOS",
+            },
+            timeoutMs,
+          }),
+          timeoutMs,
+          `OpenRouter:${openrouterModel}`
+        );
 
         const parsed = options.validateAndParse(rawText);
 
@@ -560,27 +734,30 @@ export async function executeStructuredGeminiWithFallback<T>(
           target: "openrouter",
           model: openrouterModel,
           succeeded: true,
+          durationMs: Date.now() - orStart,
           retriedCount,
         });
 
-        return {
-          data: parsed,
-          aiMeta: {
-            source: "openrouter",
-            isAiGenerated: true,
-            modelUsed: openrouterModel,
-            primaryModel,
-            secondaryModel,
-            groqModel,
-            openrouterModel,
-            fallbackUsed: true,
-            fallbackReason: "Gemini and Groq unavailable; fulfilled by OpenRouter tertiary provider.",
-            attempts,
-          },
+        const aiMeta: AiExecutionMetadata = {
+          source: "openrouter",
+          isAiGenerated: true,
+          modelUsed: openrouterModel,
+          primaryModel,
+          secondaryModel,
+          groqModel,
+          openrouterModel,
+          fallbackUsed: true,
+          fallbackReason: "Gemini and Groq unavailable; fulfilled by OpenRouter tertiary provider.",
+          durationMs: Date.now() - overallStart,
+          attempts,
         };
+
+        recordLastExecution(options.featureName, aiMeta);
+        return { data: parsed, aiMeta };
       } catch (err) {
         const classified = classifyAiError(err, "OpenRouter");
         openrouterError = classified;
+        lastErrorCode = classified.code;
 
         log(
           "info",
@@ -610,6 +787,8 @@ export async function executeStructuredGeminiWithFallback<T>(
       model: openrouterModel,
       succeeded: false,
       errorCode: openrouterError?.code ?? "OPENROUTER_REQUEST_FAILED",
+      httpStatus: openrouterError?.httpStatus,
+      durationMs: Date.now() - orStart,
       retriedCount,
     });
   }
@@ -624,19 +803,23 @@ export async function executeStructuredGeminiWithFallback<T>(
     succeeded: true,
   });
 
+  const aiMeta: AiExecutionMetadata = {
+    source: "rule-based-fallback",
+    isAiGenerated: false,
+    modelUsed: null,
+    primaryModel,
+    secondaryModel,
+    groqModel,
+    openrouterModel,
+    fallbackUsed: true,
+    fallbackReason,
+    durationMs: Date.now() - overallStart,
+    attempts,
+  };
+
+  recordLastExecution(options.featureName, aiMeta, lastErrorCode ?? "NO_AI_PROVIDER_AVAILABLE");
   return {
     data: options.buildRuleBasedFallback(fallbackReason),
-    aiMeta: {
-      source: "rule-based-fallback",
-      isAiGenerated: false,
-      modelUsed: null,
-      primaryModel,
-      secondaryModel,
-      groqModel,
-      openrouterModel,
-      fallbackUsed: true,
-      fallbackReason,
-      attempts,
-    },
+    aiMeta,
   };
 }

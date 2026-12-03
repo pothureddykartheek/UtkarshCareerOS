@@ -1,6 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
-export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
 export const DEFAULT_SECONDARY_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 const DEPRECATED_OR_UNSUPPORTED_MODELS = new Set([
@@ -11,6 +11,7 @@ const DEPRECATED_OR_UNSUPPORTED_MODELS = new Set([
   "gemini-2.0-pro",
   "gemini-2.0-flash-thinking",
   "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ]);
 
 export interface GeminiVerificationResult {
@@ -31,7 +32,10 @@ export interface DualGeminiVerificationResult {
 
 export function getConfiguredGeminiModel(): string {
   const configured = process.env.GEMINI_MODEL?.trim();
-  return configured && configured.length > 0 ? configured : DEFAULT_GEMINI_MODEL;
+  if (configured && configured.length > 0 && !DEPRECATED_OR_UNSUPPORTED_MODELS.has(configured.toLowerCase())) {
+    return configured;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 export function getConfiguredSecondaryGeminiModel(): string | null {
@@ -83,12 +87,57 @@ export function getConfiguredOpenRouterModel(): string {
   return configured && configured.length > 0 ? configured : "meta-llama/llama-3.3-70b-instruct";
 }
 
+export function getAiProvidersStatusSnapshot(): {
+  geminiConfigured: boolean;
+  geminiPrimaryModel: string;
+  geminiSecondaryModel: string | null;
+  groqConfigured: boolean;
+  groqModel: string;
+  openrouterConfigured: boolean;
+  openrouterModel: string;
+  configuredProvidersCount: number;
+} {
+  const geminiConfigured = hasGeminiApiKey();
+  const groqConfigured = hasGroqApiKey();
+  const openrouterConfigured = hasOpenRouterApiKey();
+  return {
+    geminiConfigured,
+    geminiPrimaryModel: getConfiguredGeminiModel(),
+    geminiSecondaryModel: getConfiguredSecondaryGeminiModel(),
+    groqConfigured,
+    groqModel: getConfiguredGroqModel(),
+    openrouterConfigured,
+    openrouterModel: getConfiguredOpenRouterModel(),
+    configuredProvidersCount:
+      Number(geminiConfigured) + Number(groqConfigured) + Number(openrouterConfigured),
+  };
+}
+
 /**
  * Redacts Google API keys (`AIza...`), Groq keys (`gsk_...`), OpenRouter keys (`or-v1-...`),
  * bearer tokens, key query parameters, and configured secrets from logs and error text.
  */
 export function redactSensitiveText(input: unknown, extraSecrets: readonly string[] = []): string {
-  let text = input instanceof Error ? `${input.name}: ${input.message}` : String(input ?? "");
+  let text = "";
+  if (input instanceof Error) {
+    const errMeta = input as Error & {
+      code?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+    };
+    const metaTags: string[] = [];
+    if (typeof errMeta.code === "string" || typeof errMeta.code === "number") {
+      metaTags.push(`code=${String(errMeta.code)}`);
+    }
+    const statusVal = errMeta.status ?? errMeta.statusCode;
+    if (typeof statusVal === "number" || typeof statusVal === "string") {
+      metaTags.push(`status=${String(statusVal)}`);
+    }
+    const suffix = metaTags.length > 0 ? ` [${metaTags.join(" ")}]` : "";
+    text = `${input.name}: ${input.message}${suffix}`;
+  } else {
+    text = String(input ?? "");
+  }
   if (!text) return "";
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
@@ -177,6 +226,12 @@ function sanitizeErrorMessage(
       message: `Gemini API is temporarily unavailable (503) for '${targetModel}'. Retry in a moment.`,
     };
   }
+  if (raw.includes("TIMEOUT") || raw.toLowerCase().includes("timed out")) {
+    return {
+      code: "TIMEOUT",
+      message: `Gemini API request timed out for '${targetModel}'. Check model latency or try secondary fallback.`,
+    };
+  }
 
   return {
     code,
@@ -219,14 +274,22 @@ export async function verifyGeminiConnectivity(
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: "Respond with exactly one word: READY",
-        config: supportsThinkingLevel(model)
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : undefined,
-      });
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: "Respond with exactly one word: READY",
+          config: supportsThinkingLevel(model)
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : undefined,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`TIMEOUT: Gemini connectivity check timed out after 15000ms for '${model}'.`));
+          }, 15_000);
+        }),
+      ]);
 
       const text = (response.text ?? "").trim();
       return {
@@ -243,6 +306,8 @@ export async function verifyGeminiConnectivity(
         continue;
       }
       break;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

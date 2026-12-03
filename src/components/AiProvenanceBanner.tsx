@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Cpu, ExternalLink, RefreshCw } from "lucide-react";
 import type { CuratedCatalogEntry } from "../data/learningCatalog.ts";
-import type { AiExecutionMetadata } from "../domain/aiTypes.ts";
+import type { AiExecutionMetadata, AiProviderStatusSnapshot } from "../domain/aiTypes.ts";
 
 export interface AiProvenanceBannerProps {
   aiMeta?: AiExecutionMetadata;
@@ -37,7 +37,7 @@ export function AiProvenanceBanner({ aiMeta, onRetry, loading }: AiProvenanceBan
             className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 text-xs font-medium text-amber-100 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Retry Gemini AI</span>
+            <span>Retry AI Generation</span>
           </button>
         )}
       </div>
@@ -137,3 +137,62 @@ export function CuratedResourceList({
     </div>
   );
 }
+
+export interface AiProviderStatusBadgeProps {
+  snapshot?: AiProviderStatusSnapshot | null;
+  loading?: boolean;
+  onRefresh?: () => void;
+}
+
+export function AiProviderStatusBadge({
+  snapshot,
+  loading,
+  onRefresh,
+}: AiProviderStatusBadgeProps) {
+  if (!snapshot) return null;
+
+  const lastExec = snapshot.lastExecution;
+  const isFallback = lastExec && !lastExec.isAiGenerated;
+  const activeLabel = lastExec
+    ? lastExec.isAiGenerated
+      ? `AI Active: ${lastExec.modelUsed ?? lastExec.source}`
+      : "Rule-Based Fallback (Not AI)"
+    : snapshot.geminiConfigured
+      ? `AI Ready: ${snapshot.geminiPrimaryModel}`
+      : snapshot.configuredProvidersCount > 0
+        ? "AI Backup Provider Ready"
+        : "No AI Provider Configured";
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-slate-700/80 bg-[#0B1221] px-3 py-1.5 text-xs">
+      <span
+        className={`w-2 h-2 rounded-full shrink-0 ${
+          isFallback
+            ? "bg-amber-400"
+            : snapshot.configuredProvidersCount > 0
+              ? "bg-emerald-400"
+              : "bg-rose-400"
+        }`}
+        aria-hidden="true"
+      />
+      <span className="font-medium text-slate-200">{activeLabel}</span>
+      <span className="text-slate-500">·</span>
+      <span className="text-slate-400">
+        {snapshot.configuredProvidersCount}/3 providers configured
+      </span>
+      {onRefresh && (
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          className="ml-1 inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 cursor-pointer disabled:opacity-50"
+          title="Verify live AI provider connectivity"
+        >
+          <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
+          <span>{loading ? "Checking..." : "Verify"}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+

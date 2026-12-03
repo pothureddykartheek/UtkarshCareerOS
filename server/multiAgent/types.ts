@@ -1,3 +1,4 @@
+import type { AiExecutionMetadata, AiExecutionSource } from "../../src/domain/aiTypes.ts";
 import type { CareerStage } from "../../src/domain/types.ts";
 
 export type AgentId =
@@ -20,7 +21,30 @@ export interface AgentResponseEnvelope<T> {
   warnings: string[];
   missingInformation: string[];
   generatedAt: string;
+  aiMeta?: AiExecutionMetadata;
+  durationMs?: number;
   error?: string;
+}
+
+export interface AgentProvenanceSummary {
+  source: AiExecutionSource;
+  isAiGenerated: boolean;
+  modelUsed: string | null;
+  fallbackUsed: boolean;
+  fallbackReason?: string;
+}
+
+export interface AssessmentAiSummary {
+  completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
+  totalAgents: number;
+  aiGeneratedCount: number;
+  fallbackCount: number;
+  failedCount: number;
+  providersUsed: AiExecutionSource[];
+  modelsUsed: string[];
+  fallbackAgents: AgentId[];
+  failedAgents: AgentId[];
+  agentProvenance: Record<AgentId, AgentProvenanceSummary>;
 }
 
 export interface ProfileAnalystResult {
@@ -117,6 +141,7 @@ export interface ConsolidatedCareerReport {
     17: { title: "Important Assumptions and Limitations"; limitations: string[] };
   };
   agentStatuses: Record<AgentId, AgentStatus>;
+  aiSummary?: AssessmentAiSummary;
   warnings: string[];
 }
 
@@ -134,6 +159,7 @@ export interface MultiAgentExecutionRun {
     }
   >;
   consolidatedReport?: ConsolidatedCareerReport;
+  aiSummary?: AssessmentAiSummary;
   startedAt: string;
   completedAt?: string;
 }

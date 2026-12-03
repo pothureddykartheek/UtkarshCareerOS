@@ -7,17 +7,40 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --color-navy-canvas: #080E1A;
+  --color-navy-sidebar: #101B2B;
   --color-navy-surface: #111B2E;
   --color-navy-elevated: #17233B;
+  --color-emerald-primary: #176B50;
+  --color-champagne-gold: #C9A45C;
   --color-accent-blue: #3B82F6;
   --color-accent-violet: #8B5CF6;
+}
+
+:root {
+  --surface-canvas: #F4F7FA;
+  --surface-sidebar: #FFFFFF;
+  --surface-card: #FFFFFF;
+  --surface-elevated: #F8FAFC;
+  --border-subtle: #E2E8F0;
+  --text-primary: #172033;
+  --text-secondary: #475569;
+}
+
+html.dark {
+  --surface-canvas: #101B2B;
+  --surface-sidebar: #101B2B;
+  --surface-card: #111B2E;
+  --surface-elevated: #152236;
+  --border-subtle: #1E293B;
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: var(--color-navy-canvas);
-    color: #F1F5F9;
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
   }
 
   h1, h2, h3, h4 {

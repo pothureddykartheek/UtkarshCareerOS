@@ -919,4 +919,98 @@ describe("9. Existing CareerOS Domain & Persistence Behavior Preserved", () => {
 
     assert.equal(resolveDefaultSkillGapCareerId(buildValidTestProfile()), "fullstack-engineering");
   });
+
+  it("retries malformed JSON and schema validation errors cleanly before falling back to Groq", async () => {
+    const profile = buildValidTestProfile();
+    let geminiCalls = 0;
+
+    const malformedGeminiClient: GeminiClientLike = {
+      models: {
+        generateContent: async () => {
+          geminiCalls += 1;
+          if (geminiCalls === 1) {
+            return { text: "{invalid json" };
+          }
+          // Schema validation failure: valid JSON object missing required fields
+          return { text: JSON.stringify({ replySummary: "Missing fields" }) };
+        },
+      },
+    };
+
+    const fencedValidGroqJson = [
+      "```json",
+      JSON.stringify({
+        replySummary: "Groq Recovered After Malformed Gemini",
+        directAnswer: "Groq successfully parsed after Gemini returned malformed JSON and schema errors.",
+        actionSteps: ["Build first project"],
+        referencedCareerIds: ["fullstack-engineering"],
+        resourceIds: ["mdn-web-docs"],
+        opportunityIds: ["mlh-hackathons"],
+        groundingNote: "Grounded in profile.",
+      }),
+      "```",
+    ].join("\n");
+
+    const result = await generateCareerAgentReply(profile, "Retry malformed test?", [], {
+      client: malformedGeminiClient,
+      apiKeyAvailable: true,
+      groqApiKeyAvailable: true,
+      openrouterApiKeyAvailable: false,
+      primaryModel: "gemini-4-hydrogen",
+      secondaryModel: null,
+      maxAttemptsPerModel: 2,
+      baseBackoffMs: 1,
+      maxBackoffMs: 5,
+      sleepFn: async () => {},
+      openAiClient: {
+        chatCompletion: async () => fencedValidGroqJson,
+      },
+    });
+
+    assert.equal(geminiCalls, 2, "Must retry MALFORMED_AI_RESPONSE up to maxAttemptsPerModel");
+    assert.equal(result.aiMeta.source, "groq");
+    assert.equal(result.aiMeta.isAiGenerated, true);
+    assert.equal(result.aiMeta.attempts[0].errorCode, "MALFORMED_AI_RESPONSE");
+    assert.equal(result.aiMeta.attempts[0].retriedCount, 1);
+  });
+
+  it("classifies DiscoverUpstreamError MALFORMED_AI_RESPONSE and TIMEOUT as retryable", () => {
+    const schemaErr = new DiscoverUpstreamError(
+      422,
+      "MALFORMED_AI_RESPONSE",
+      "Missing required recommendations array."
+    );
+    const classifiedSchema = classifyGeminiError(schemaErr);
+    assert.equal(classifiedSchema.code, "MALFORMED_AI_RESPONSE");
+    assert.equal(classifiedSchema.retryable, true);
+
+    const classifiedTimeout = classifyGeminiError(new Error("TIMEOUT: Gemini:gemini-4-hydrogen exceeded 25000ms."));
+    assert.equal(classifiedTimeout.code, "TIMEOUT");
+    assert.equal(classifiedTimeout.retryable, true);
+  });
+
+  it("enforces request timeout and falls back cleanly on stalled Gemini calls", async () => {
+    const profile = buildValidTestProfile();
+    const stalledClient: GeminiClientLike = {
+      models: {
+        generateContent: () => new Promise(() => {}),
+      },
+    };
+
+    const result = await generateCareerAgentReply(profile, "Timeout test?", [], {
+      client: stalledClient,
+      apiKeyAvailable: true,
+      groqApiKeyAvailable: false,
+      openrouterApiKeyAvailable: false,
+      primaryModel: "gemini-4-hydrogen",
+      secondaryModel: null,
+      maxAttemptsPerModel: 1,
+      timeoutMs: 25,
+      sleepFn: async () => {},
+    });
+
+    assert.equal(result.aiMeta.source, "rule-based-fallback");
+    assert.equal(result.aiMeta.isAiGenerated, false);
+    assert.equal(result.aiMeta.attempts[0].errorCode, "TIMEOUT");
+  });
 });

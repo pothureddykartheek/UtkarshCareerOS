@@ -1,6 +1,10 @@
+import type { AiExecutionSource } from "../../src/domain/aiTypes.ts";
 import type { StudentProfile } from "../../src/domain/types.ts";
 import type {
+  AgentId,
+  AgentProvenanceSummary,
   AgentResponseEnvelope,
+  AssessmentAiSummary,
   ProfileAnalystResult,
   CareerStrategistResult,
   RoadmapArchitectResult,
@@ -28,12 +32,101 @@ export function consolidateCareerReport(
   const readiness = computeCareerReadinessScore(profile);
   const topCareer = agentResults.strategist.result?.rankedCareers[0]?.title || "Target Career Path";
 
+  const orderedEntries: Array<[AgentId, AgentResponseEnvelope<any>]> = [
+    ["profile-analyst", agentResults.analyst],
+    ["career-strategist", agentResults.strategist],
+    ["roadmap-architect", agentResults.roadmap],
+    ["skill-coach", agentResults.skills],
+    ["opportunity-scout", agentResults.opportunities],
+    ["identity-coach", agentResults.identity],
+    ["action-planner", agentResults.planner],
+  ];
+
   const warnings: string[] = [];
-  for (const [key, envelope] of Object.entries(agentResults)) {
+  const providersUsedSet = new Set<AiExecutionSource>();
+  const modelsUsedSet = new Set<string>();
+  const fallbackAgents: AgentId[] = [];
+  const failedAgents: AgentId[] = [];
+  const agentProvenance = {} as Record<AgentId, AgentProvenanceSummary>;
+  let aiGeneratedCount = 0;
+  let fallbackCount = 0;
+  let failedCount = 0;
+
+  for (const [agentId, envelope] of orderedEntries) {
     if (envelope.status === "failed" || !envelope.result) {
-      warnings.push(`Specialist agent '${key}' encountered an incomplete or failed execution state.`);
+      failedCount += 1;
+      failedAgents.push(agentId);
+      warnings.push(`Specialist agent '${agentId}' encountered an incomplete or failed execution state.`);
+      agentProvenance[agentId] = {
+        source: envelope.aiMeta?.source ?? "rule-based-fallback",
+        isAiGenerated: false,
+        modelUsed: envelope.aiMeta?.modelUsed ?? null,
+        fallbackUsed: true,
+        fallbackReason: envelope.error ?? "Agent execution failed.",
+      };
+      continue;
     }
+
+    const meta = envelope.aiMeta;
+    const isAi = Boolean(meta?.isAiGenerated);
+    const source: AiExecutionSource = meta?.source ?? "rule-based-fallback";
+
+    if (isAi) {
+      aiGeneratedCount += 1;
+      providersUsedSet.add(source);
+      if (meta?.modelUsed) {
+        modelsUsedSet.add(meta.modelUsed);
+      }
+      if (meta?.fallbackUsed) {
+        warnings.push(
+          `Agent '${agentId}' used fallback AI provider '${source}' (${meta.modelUsed ?? "unknown"}).`
+        );
+      }
+    } else {
+      fallbackCount += 1;
+      fallbackAgents.push(agentId);
+      warnings.push(
+        `Agent '${agentId}' used deterministic rule-based fallback (Not AI-generated): ${
+          meta?.fallbackReason ?? "AI providers unavailable."
+        }`
+      );
+    }
+
+    agentProvenance[agentId] = {
+      source,
+      isAiGenerated: isAi,
+      modelUsed: meta?.modelUsed ?? null,
+      fallbackUsed: meta?.fallbackUsed ?? !isAi,
+      fallbackReason: meta?.fallbackReason,
+    };
   }
+
+  const completionStatus: AssessmentAiSummary["completionStatus"] =
+    aiGeneratedCount === orderedEntries.length
+      ? "full-ai"
+      : aiGeneratedCount === 0
+        ? "all-providers-failed"
+        : "partial-ai";
+
+  const aiSummary: AssessmentAiSummary = {
+    completionStatus,
+    totalAgents: orderedEntries.length,
+    aiGeneratedCount,
+    fallbackCount,
+    failedCount,
+    providersUsed: Array.from(providersUsedSet),
+    modelsUsed: Array.from(modelsUsedSet),
+    fallbackAgents,
+    failedAgents,
+    agentProvenance,
+  };
+
+  const executionModeNote =
+    completionStatus === "full-ai"
+      ? `All 7 specialist agents executed via live AI (${aiSummary.modelsUsed.join(", ") || "AI"}).`
+      : completionStatus === "partial-ai"
+        ? `${aiGeneratedCount}/7 agents executed via AI (${aiSummary.modelsUsed.join(", ")}); ${fallbackCount + failedCount} agent(s) used rule-based fallback or encountered errors.`
+        : "All AI providers were unavailable; report sections are deterministic rule-based guidance (Not AI-generated).";
 
   return {
     assessmentId,
@@ -49,11 +142,12 @@ export function consolidateCareerReport(
       "identity-coach": agentResults.identity.status,
       "action-planner": agentResults.planner.status,
     },
+    aiSummary,
     warnings,
     sections: {
       1: {
         title: "Executive Career Summary",
-        content: `Comprehensive multi-agent intelligence assessment for ${profile.identity.fullName || "Student"} (${profile.identity.degreeProgram}, ${profile.identity.academicYear}). Primary recommended direction: ${topCareer}. Readiness score stands at ${readiness.overallScore}%.`,
+        content: `Comprehensive multi-agent intelligence assessment for ${profile.identity.fullName || "Student"} (${profile.identity.degreeProgram}, ${profile.identity.academicYear}). Primary recommended direction: ${topCareer}. Readiness score stands at ${readiness.overallScore}%. ${executionModeNote}`,
       },
       2: {
         title: "Student Profile Analysis",
@@ -122,7 +216,8 @@ export function consolidateCareerReport(
         title: "Important Assumptions and Limitations",
         limitations: [
           "Match scores represent probabilistic interest and skill alignment rather than guaranteed aptitude measurements.",
-          "Opportunity deadlines and eligibility criteria are sourced from verified databases and require direct confirmation on official host portals.",
+          "Opportunity deadlines and eligibility criteria are sourced from verified catalogs and require direct confirmation on official host portals.",
+          executionModeNote,
         ],
       },
     },

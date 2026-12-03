@@ -179,7 +179,33 @@ export function UndergraduateDashboard() {
         <div className="lg:col-span-2 space-y-6">
           {activeTab === "matches" && (
             <div className="space-y-4">
-              {recommendationAiMeta && <AiProvenanceBanner aiMeta={recommendationAiMeta} />}
+              {recommendationsError && (
+                <div
+                  role="alert"
+                  className="p-4 rounded-xl border border-rose-500/35 bg-rose-950/30 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>{recommendationsError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => generateRecommendations()}
+                    disabled={recommendationsLoading}
+                    className="px-3 py-1.5 rounded-lg border border-rose-400/35 bg-rose-500/20 hover:bg-rose-500/30 text-white font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Retry AI Match
+                  </button>
+                </div>
+              )}
+
+              {recommendationAiMeta && (
+                <AiProvenanceBanner
+                  aiMeta={recommendationAiMeta}
+                  onRetry={() => generateRecommendations()}
+                  loading={recommendationsLoading}
+                />
+              )}
 
               {profileDirtySinceLastRecommend && (
                 <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300 flex items-center justify-between">

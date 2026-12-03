@@ -70,6 +70,7 @@ export interface ProviderTestOverrides {
   maxAttemptsPerModel?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
+  timeoutMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
 }

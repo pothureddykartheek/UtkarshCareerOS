@@ -13,6 +13,9 @@ import {
   type StudentProfile,
 } from "../domain/types.ts";
 import type {
+  AiExecutionMetadata,
+  AiExecutionSource,
+  AiProviderStatusSnapshot,
   CareerAgentResponse,
   CareerAgentTurn,
   CareerComparisonResponse,
@@ -103,6 +106,17 @@ export interface CareerOSContextValue {
   agentError: string | null;
   sendAgentMessage: (message: string) => Promise<void>;
   clearAgentHistory: () => Promise<void>;
+  aiStatus: {
+    ok: boolean;
+    snapshot: AiProviderStatusSnapshot;
+  } | null;
+  aiStatusLoading: boolean;
+  refreshAiStatus: (probe?: boolean) => Promise<void>;
+  multiAgentRun: MultiAgentAssessmentClientRun | null;
+  multiAgentLoading: boolean;
+  multiAgentError: string | null;
+  multiAgentAllFailed: boolean;
+  runMultiAgentAssessment: (options?: { allowFallback?: boolean }) => Promise<void>;
   catalogCount: number;
   targetCareerTitle: string | null;
   statusMessage: string | null;
@@ -110,6 +124,63 @@ export interface CareerOSContextValue {
   clearFeedback: () => void;
   theme: "dark" | "light";
   toggleTheme: () => void;
+}
+
+export interface MultiAgentAssessmentClientRun {
+  assessmentId: string;
+  profileId: string;
+  careerStage: string;
+  status: "running" | "completed" | "failed";
+  stages: Record<
+    number,
+    {
+      stageNumber: number;
+      status: string;
+      agents: Record<
+        string,
+        {
+          agentId: string;
+          status: string;
+          result: any;
+          evidence: string[];
+          warnings: string[];
+          aiMeta?: AiExecutionMetadata;
+          durationMs?: number;
+          error?: string;
+        }
+      >;
+    }
+  >;
+  aiSummary?: {
+    completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
+    totalAgents: number;
+    aiGeneratedCount: number;
+    fallbackCount: number;
+    failedCount: number;
+    providersUsed: AiExecutionSource[];
+    modelsUsed: string[];
+    fallbackAgents: string[];
+    failedAgents: string[];
+  };
+  consolidatedReport?: {
+    assessmentId: string;
+    generatedAt: string;
+    warnings: string[];
+    aiSummary?: {
+      completionStatus: "full-ai" | "partial-ai" | "all-providers-failed";
+      totalAgents: number;
+      aiGeneratedCount: number;
+      fallbackCount: number;
+      failedCount: number;
+      providersUsed: AiExecutionSource[];
+      modelsUsed: string[];
+      fallbackAgents: string[];
+      failedAgents: string[];
+    };
+    sections: Record<number, any>;
+  };
+  startedAt: string;
+  completedAt?: string;
 }
 
 const CareerOSContext = createContext<CareerOSContextValue | null>(null);
@@ -191,6 +262,17 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
   const [agentLoading, setAgentLoading] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
 
+  const [aiStatus, setAiStatus] = useState<{
+    ok: boolean;
+    snapshot: AiProviderStatusSnapshot;
+  } | null>(null);
+  const [aiStatusLoading, setAiStatusLoading] = useState(false);
+
+  const [multiAgentRun, setMultiAgentRun] = useState<MultiAgentAssessmentClientRun | null>(null);
+  const [multiAgentLoading, setMultiAgentLoading] = useState(false);
+  const [multiAgentError, setMultiAgentError] = useState<string | null>(null);
+  const [multiAgentAllFailed, setMultiAgentAllFailed] = useState(false);
+
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -251,6 +333,30 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       active = false;
     };
   }, [repo]);
+
+  const refreshAiStatus = useCallback(async (probe = false) => {
+    setAiStatusLoading(true);
+    try {
+      const url = probe ? "/api/ai/status?probe=true" : "/api/ai/status";
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const payload = await parseJsonApiResponse<{
+        ok: boolean;
+        snapshot: AiProviderStatusSnapshot;
+      }>(res, "Unable to inspect AI status");
+      if (payload && payload.snapshot) {
+        setAiStatus({ ok: Boolean(payload.ok), snapshot: payload.snapshot });
+      }
+    } catch {
+      // Ignore silent background status check failures
+    } finally {
+      setAiStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAiStatus(false);
+  }, [refreshAiStatus]);
 
   const clearFeedback = useCallback(() => {
     setStatusMessage(null);
@@ -322,9 +428,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
-            ? "Career recommendations updated via deterministic rule-based fallback."
+            ? "Career recommendations updated via deterministic rule-based fallback (Not AI-generated)."
             : "Personalized career recommendations updated."
         );
+        void refreshAiStatus(false);
       } catch (err) {
         setRecommendationsError(
           err instanceof Error
@@ -335,7 +442,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         setRecommendationsLoading(false);
       }
     },
-    [profile, repo]
+    [profile, repo, refreshAiStatus]
   );
 
   const generateComparison = useCallback(
@@ -728,6 +835,67 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     setAgentError(null);
   }, [profile, repo]);
 
+  const runMultiAgentAssessment = useCallback(
+    async (options?: { allowFallback?: boolean }) => {
+      setMultiAgentLoading(true);
+      setMultiAgentError(null);
+      setMultiAgentAllFailed(false);
+
+      try {
+        const res = await fetch("/api/assessment/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            profile,
+            allowFallback: Boolean(options?.allowFallback),
+          }),
+        });
+
+        const payload = await parseJsonApiResponse<
+          Partial<MultiAgentAssessmentClientRun> & {
+            errorCode?: string;
+            error?: string;
+            details?: string[];
+          }
+        >(res, "Unable to execute multi-agent AI assessment");
+
+        if (!res.ok || !payload.assessmentId) {
+          if (payload.errorCode === "ALL_AI_PROVIDERS_UNAVAILABLE") {
+            setMultiAgentAllFailed(true);
+          }
+          throw buildApiError(payload, "Unable to execute multi-agent AI assessment.");
+        }
+
+        const runData = payload as MultiAgentAssessmentClientRun;
+        setMultiAgentRun(runData);
+        const aiSummary = runData.aiSummary ?? runData.consolidatedReport?.aiSummary;
+        if (aiSummary?.completionStatus === "full-ai") {
+          setStatusMessage(
+            `All 7 specialist agents completed with live AI (${aiSummary.modelsUsed.join(", ")}).`
+          );
+        } else if (aiSummary?.completionStatus === "partial-ai") {
+          setStatusMessage(
+            `Multi-agent assessment completed (${aiSummary.aiGeneratedCount}/7 AI-generated, ${aiSummary.fallbackCount} fallback).`
+          );
+        } else {
+          setStatusMessage(
+            "Loaded deterministic rule-based fallback preview (Not AI-generated)."
+          );
+        }
+        void refreshAiStatus(false);
+      } catch (err) {
+        setMultiAgentError(
+          err instanceof Error
+            ? err.message
+            : "Multi-agent AI assessment failed. Please retry."
+        );
+      } finally {
+        setMultiAgentLoading(false);
+      }
+    },
+    [profile, refreshAiStatus]
+  );
+
   const resetProfile = useCallback(async () => {
     setErrorMessage(null);
     setRecommendationsError(null);
@@ -816,6 +984,14 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       agentError,
       sendAgentMessage,
       clearAgentHistory,
+      aiStatus,
+      aiStatusLoading,
+      refreshAiStatus,
+      multiAgentRun,
+      multiAgentLoading,
+      multiAgentError,
+      multiAgentAllFailed,
+      runMultiAgentAssessment,
       catalogCount: CAREER_CATALOG.length,
       targetCareerTitle,
       statusMessage,
@@ -863,6 +1039,14 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       agentError,
       sendAgentMessage,
       clearAgentHistory,
+      aiStatus,
+      aiStatusLoading,
+      refreshAiStatus,
+      multiAgentRun,
+      multiAgentLoading,
+      multiAgentError,
+      multiAgentAllFailed,
+      runMultiAgentAssessment,
       targetCareerTitle,
       statusMessage,
       errorMessage,

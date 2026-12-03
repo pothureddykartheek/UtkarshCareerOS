@@ -13,6 +13,8 @@ export interface AiExecutionAttempt {
   model: string | null;
   succeeded: boolean;
   errorCode?: string;
+  httpStatus?: number;
+  durationMs?: number;
   retriedCount?: number;
 }
 
@@ -26,7 +28,28 @@ export interface AiExecutionMetadata {
   openrouterModel?: string | null;
   fallbackUsed: boolean;
   fallbackReason?: string;
+  durationMs?: number;
   attempts: AiExecutionAttempt[];
+}
+
+export interface AiProviderStatusSnapshot {
+  geminiConfigured: boolean;
+  geminiPrimaryModel: string;
+  geminiSecondaryModel: string | null;
+  groqConfigured: boolean;
+  groqModel: string;
+  openrouterConfigured: boolean;
+  openrouterModel: string;
+  configuredProvidersCount: number;
+  lastExecution?: {
+    featureName: string;
+    source: AiExecutionSource;
+    isAiGenerated: boolean;
+    modelUsed: string | null;
+    fallbackUsed: boolean;
+    errorCode?: string;
+    timestamp: string;
+  } | null;
 }
 
 export interface RecommendResponsePayload {

@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from "express";
 import fs from "fs";
 import path from "path";
 import {
+  getAiProvidersStatusSnapshot,
   getConfiguredGeminiModel,
   getConfiguredSecondaryGeminiModel,
   hasGeminiApiKey,
@@ -11,6 +12,8 @@ import {
   verifyAllConfiguredGeminiModels,
   verifyGeminiConnectivity,
 } from "./server/geminiClient.ts";
+import { getLastAiExecutionSnapshot } from "./server/aiProvider.ts";
+import { isPlainObject } from "./server/aiSchemas.ts";
 import {
   DiscoverUpstreamError,
   DiscoverValidationError,
@@ -134,6 +137,26 @@ async function createServer() {
     }
   });
 
+  app.get("/api/ai/status", async (req: Request, res: Response) => {
+    try {
+      const snapshot = {
+        ...getAiProvidersStatusSnapshot(),
+        lastExecution: getLastAiExecutionSnapshot(),
+      };
+      const shouldProbe = req.query.probe === "true" || req.query.probe === "1";
+      const liveCheck = shouldProbe ? await verifyAllConfiguredGeminiModels() : undefined;
+
+      res.status(200).json({
+        ok: shouldProbe ? Boolean(liveCheck?.ok) || snapshot.groqConfigured || snapshot.openrouterConfigured : snapshot.configuredProvidersCount > 0,
+        snapshot,
+        ...(liveCheck ? { liveCheck } : {}),
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      sendApiError(res, "/api/ai/status", err, "Unable to inspect AI provider status.");
+    }
+  });
+
   app.get("/api/catalog", (_req: Request, res: Response) => {
     const validation = validateLearningCatalog();
     res.status(200).json({
@@ -205,7 +228,23 @@ async function createServer() {
   app.post("/api/assessment/run", async (req: Request, res: Response) => {
     try {
       const validatedProfile = validateRecommendProfileInput(req.body);
+      const allowFallback = isPlainObject(req.body) && req.body.allowFallback === true;
       const runResult = await executeMultiAgentAssessment(validatedProfile);
+
+      if (
+        !allowFallback &&
+        runResult.consolidatedReport?.aiSummary?.completionStatus === "all-providers-failed"
+      ) {
+        res.status(503).json({
+          errorCode: "ALL_AI_PROVIDERS_UNAVAILABLE",
+          error:
+            "All configured AI providers (Gemini, Groq, OpenRouter) failed or are currently unavailable. Please retry in a moment.",
+          retryable: true,
+          aiSummary: runResult.consolidatedReport.aiSummary,
+        });
+        return;
+      }
+
       res.status(200).json(runResult);
     } catch (err) {
       sendApiError(res, "/api/assessment/run", err, "Unexpected server error while executing multi-agent assessment.");
