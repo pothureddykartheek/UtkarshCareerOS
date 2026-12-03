@@ -4,24 +4,15 @@ import {
   ArrowRight,
   BookOpen,
   Briefcase,
-  Check,
-  CheckCircle2,
   Code2,
-  Compass,
   GraduationCap,
-  Layers,
-  Save,
   Sparkles,
   TrendingUp,
   X,
 } from "lucide-react";
 import {
-  ACTIVITY_OPTIONS,
   CAREER_STAGE_LABELS,
   PROBLEM_FOCUS_OPTIONS,
-  STARTER_SKILLS_BASELINE,
-  SUBJECT_OPTIONS,
-  TWELVE_MONTH_GOAL_OPTIONS,
   type AcademicYear,
   type CareerStage,
   type SkillProficiency,
@@ -33,7 +24,6 @@ import {
   type StepValidationErrors,
 } from "../domain/onboardingValidation.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
-import { DiscoveryQuestionnaireStep } from "./DiscoveryQuestionnaireStep.tsx";
 
 const STAGE_SELECT_OPTIONS: {
   stage: CareerStage;
@@ -79,6 +69,73 @@ const STAGE_SELECT_OPTIONS: {
   },
 ];
 
+function ensureStageDataDefaults(base: StudentProfile, selected: CareerStage): StudentProfile {
+  const nextStageData = { ...base.stageData };
+
+  if (selected === "class-10" && !nextStageData.class10) {
+    nextStageData.class10 = {
+      educationStatus: "Class 10 Student",
+      board: "CBSE",
+      favoriteSchoolSubjects: [],
+      preferredStream: "MPC",
+      careerInterests: [],
+      locationPreference: "Metro",
+      languagePreference: "English",
+    };
+  } else if (selected === "class-12" && !nextStageData.class12) {
+    nextStageData.class12 = {
+      stream: "MPC",
+      board: "CBSE",
+      completionYear: 2026,
+      entranceExamInterests: [],
+      preferredUgCourses: [],
+      targetColleges: [],
+      locationPreference: "Metro",
+      careerInterests: [],
+    };
+  } else if (selected === "undergraduate" && !nextStageData.undergraduate) {
+    nextStageData.undergraduate = {
+      degree: base.identity.degreeProgram || "BTech",
+      branch: base.identity.branch || "Computer Science & Engineering (CSE)",
+      institution: "",
+      currentYear: base.identity.academicYear || "1st-year",
+      graduationYear: new Date().getFullYear() + 4,
+      technicalSkills: [],
+      nonTechnicalSkills: [],
+      careerGoals: [],
+      preferredLanguages: [],
+    };
+  } else if (selected === "post-graduate" && !nextStageData.postGraduate) {
+    nextStageData.postGraduate = {
+      completedDegree: "BTech",
+      specialization: "Computer Science",
+      graduationYear: 2024,
+      existingSkills: [],
+      completedProjectsSummary: "",
+      workExperienceMonths: 0,
+      primaryGoal: "entry-level-job",
+      targetRoles: [],
+    };
+  } else if (selected === "working-professional" && !nextStageData.workingProfessional) {
+    nextStageData.workingProfessional = {
+      currentRole: "",
+      currentIndustry: "IT Services",
+      yearsOfExperience: 2,
+      currentSkills: [],
+      targetRole: "",
+      targetIndustry: "Product Tech",
+      transitionGoal: "switch-role",
+      upskillingInterests: [],
+    };
+  }
+
+  return {
+    ...base,
+    careerStage: selected,
+    stageData: nextStageData,
+  };
+}
+
 export function OnboardingWizard() {
   const { profile, saveProfile, closeProfileEditor } = useCareerOS();
 
@@ -88,7 +145,9 @@ export function OnboardingWizard() {
   // Step 0 = Stage Selection screen; Step 1, 2, 3 = Stage-specific questions
   const [stage, setStage] = useState<CareerStage>(initialStage);
   const [step, setStep] = useState<number>(isEditing ? 1 : 0);
-  const [draft, setDraft] = useState<StudentProfile>(() => JSON.parse(JSON.stringify(profile)));
+  const [draft, setDraft] = useState<StudentProfile>(() =>
+    ensureStageDataDefaults(JSON.parse(JSON.stringify(profile)), initialStage)
+  );
   const [errors, setErrors] = useState<StepValidationErrors>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -100,11 +159,7 @@ export function OnboardingWizard() {
 
   function handleSelectStage(selected: CareerStage) {
     setStage(selected);
-    const updatedDraft = {
-      ...draft,
-      careerStage: selected,
-    };
-    setDraft(updatedDraft);
+    setDraft((prev) => ensureStageDataDefaults(prev, selected));
     setStep(1);
   }
 
@@ -118,12 +173,15 @@ export function OnboardingWizard() {
   }
 
   async function handleNext() {
+    if (saving) return;
+
     const validationErrors = validateStageOnboardingStep(stage, step, draft);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
       return;
     }
 
+    setErrors({});
     if (step < 3) {
       setStep(step + 1);
     } else {
@@ -132,6 +190,8 @@ export function OnboardingWizard() {
   }
 
   async function handleComplete() {
+    if (saving) return;
+
     const validationErrors = validateStageOnboardingStep(stage, 3, draft);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -143,31 +203,101 @@ export function OnboardingWizard() {
     try {
       // Sync identity degree & branch based on stage
       const updatedIdentity = { ...draft.identity };
+      const updatedTraits = { ...draft.discoveryTraits };
+
       if (stage === "class-10") {
         const stream = draft.stageData.class10?.preferredStream || "MPC";
         updatedIdentity.degreeProgram = `Class 10 (${stream})`;
         updatedIdentity.branch = `${stream} Stream`;
+        if (updatedTraits.favoriteSubjects.length === 0) {
+          updatedTraits.favoriteSubjects = draft.stageData.class10?.favoriteSchoolSubjects?.length
+            ? [...draft.stageData.class10.favoriteSchoolSubjects]
+            : [stream];
+        }
+        if (updatedTraits.naturalActivities.length === 0) {
+          updatedTraits.naturalActivities = draft.stageData.class10?.careerInterests?.length
+            ? [...draft.stageData.class10.careerInterests]
+            : ["Exploring foundational stream subjects"];
+        }
+        if (updatedTraits.problemFocus.length === 0) {
+          updatedTraits.problemFocus = draft.stageData.class10?.careerInterests?.length
+            ? [...draft.stageData.class10.careerInterests]
+            : ["Academic Foundation & Stream Planning"];
+        }
       } else if (stage === "class-12") {
         const stream = draft.stageData.class12?.stream || "MPC";
         const board = draft.stageData.class12?.board || "CBSE";
         updatedIdentity.degreeProgram = "Intermediate / Class 12";
         updatedIdentity.branch = `${stream} (${board})`;
+        if (updatedTraits.favoriteSubjects.length === 0) {
+          updatedTraits.favoriteSubjects = [stream];
+        }
+        if (updatedTraits.naturalActivities.length === 0) {
+          updatedTraits.naturalActivities = draft.stageData.class12?.entranceExamInterests?.length
+            ? [...draft.stageData.class12.entranceExamInterests]
+            : ["Entrance exam preparation"];
+        }
+        if (updatedTraits.problemFocus.length === 0) {
+          updatedTraits.problemFocus = draft.stageData.class12?.careerInterests?.length
+            ? [...draft.stageData.class12.careerInterests]
+            : ["University Admissions & Degree Selection"];
+        }
       } else if (stage === "undergraduate") {
         updatedIdentity.degreeProgram = draft.stageData.undergraduate?.degree || draft.identity.degreeProgram || "BTech";
         updatedIdentity.branch = draft.stageData.undergraduate?.branch || draft.identity.branch || "Computer Science";
+        if (updatedTraits.favoriteSubjects.length === 0) {
+          const activeSkills = draft.currentSkills
+            .filter((s) => s.proficiency !== "none")
+            .map((s) => s.name);
+          updatedTraits.favoriteSubjects =
+            activeSkills.length > 0 ? activeSkills.slice(0, 3) : [updatedIdentity.branch];
+        }
+        if (updatedTraits.naturalActivities.length === 0) {
+          updatedTraits.naturalActivities = [...updatedTraits.problemFocus];
+        }
       } else if (stage === "post-graduate") {
         updatedIdentity.degreeProgram = `${draft.stageData.postGraduate?.completedDegree || "BTech"} Graduate`;
         updatedIdentity.branch = draft.stageData.postGraduate?.specialization || "Engineering";
+        if (updatedTraits.favoriteSubjects.length === 0) {
+          updatedTraits.favoriteSubjects = draft.stageData.postGraduate?.existingSkills?.length
+            ? [...draft.stageData.postGraduate.existingSkills.slice(0, 3)]
+            : [updatedIdentity.branch];
+        }
+        if (updatedTraits.naturalActivities.length === 0) {
+          updatedTraits.naturalActivities = draft.stageData.postGraduate?.targetRoles?.length
+            ? [...draft.stageData.postGraduate.targetRoles]
+            : ["Job readiness & portfolio projects"];
+        }
+        if (updatedTraits.problemFocus.length === 0) {
+          updatedTraits.problemFocus = draft.stageData.postGraduate?.targetRoles?.length
+            ? [...draft.stageData.postGraduate.targetRoles]
+            : ["Graduate Career Launch"];
+        }
       } else if (stage === "working-professional") {
         updatedIdentity.degreeProgram = "Working Professional";
         updatedIdentity.branch = `${draft.stageData.workingProfessional?.currentRole || "Engineer"} (${draft.stageData.workingProfessional?.currentIndustry || "Tech"})`;
+        if (updatedTraits.favoriteSubjects.length === 0) {
+          updatedTraits.favoriteSubjects = draft.stageData.workingProfessional?.currentSkills?.length
+            ? [...draft.stageData.workingProfessional.currentSkills.slice(0, 3)]
+            : [draft.stageData.workingProfessional?.currentIndustry || "Technology"];
+        }
+        if (updatedTraits.naturalActivities.length === 0) {
+          updatedTraits.naturalActivities = draft.stageData.workingProfessional?.upskillingInterests?.length
+            ? [...draft.stageData.workingProfessional.upskillingInterests]
+            : ["System Architecture & Career Growth"];
+        }
+        if (updatedTraits.problemFocus.length === 0) {
+          updatedTraits.problemFocus = draft.stageData.workingProfessional?.upskillingInterests?.length
+            ? [...draft.stageData.workingProfessional.upskillingInterests]
+            : ["Role Transition & Skill Delta"];
+        }
       }
 
       const completed = applyProfileEditsPreservingCareerState(
         profile,
         {
           identity: updatedIdentity,
-          discoveryTraits: draft.discoveryTraits,
+          discoveryTraits: updatedTraits,
           currentSkills: draft.currentSkills,
           careerStage: stage,
           stageData: draft.stageData,
@@ -181,7 +311,7 @@ export function OnboardingWizard() {
       await saveProfile(completed);
       closeProfileEditor();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Failed to save profile.");
+      setSaveError(err instanceof Error ? err.message : "Failed to save profile. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -195,7 +325,7 @@ export function OnboardingWizard() {
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-mono text-[#3B82F6]">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>CareerOS · Stage-Aware Profile Onboarding</span>
+              <span>Utkarsh CareerOS · Stage-Aware Profile Onboarding</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold text-white">
               {step === 0 ? "Select Your Current Career Stage" : `${CAREER_STAGE_LABELS[stage]} Onboarding`}
@@ -331,6 +461,7 @@ export function OnboardingWizard() {
                       <option value="Completed Class 10 / Awaiting Results">Completed Class 10 / Awaiting Results</option>
                       <option value="Class 10 Passed">Class 10 Passed</option>
                     </select>
+                    {errors.educationStatus && <p className="text-xs text-rose-400">{errors.educationStatus}</p>}
                   </div>
 
                   <div className="space-y-1.5">
@@ -400,6 +531,7 @@ export function OnboardingWizard() {
                     <option value="ITI">ITI Vocational Trade</option>
                     <option value="Undecided">Undecided / Exploring Options</option>
                   </select>
+                  {errors.preferredStream && <p className="text-xs text-rose-400">{errors.preferredStream}</p>}
                 </div>
               </div>
             )}
@@ -442,6 +574,7 @@ export function OnboardingWizard() {
                       <option value="Commerce">Commerce with Mathematics</option>
                       <option value="Arts / Humanities">Arts / Humanities</option>
                     </select>
+                    {errors.stream && <p className="text-xs text-rose-400">{errors.stream}</p>}
                   </div>
 
                   <div className="space-y-1.5">
@@ -449,7 +582,7 @@ export function OnboardingWizard() {
                     <div className="flex gap-2">
                       <input
                         type="text"
-                        value={draft.stageData.class12?.board || "CBSE"}
+                        value={draft.stageData.class12?.board ?? "CBSE"}
                         onChange={(e) =>
                           setDraft((prev) => ({
                             ...prev,
@@ -475,7 +608,7 @@ export function OnboardingWizard() {
                       />
                       <input
                         type="number"
-                        value={draft.stageData.class12?.completionYear || 2026}
+                        value={draft.stageData.class12?.completionYear ?? 2026}
                         onChange={(e) =>
                           setDraft((prev) => ({
                             ...prev,
@@ -499,6 +632,7 @@ export function OnboardingWizard() {
                         className="w-24 min-h-[42px] px-3 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                       />
                     </div>
+                    {errors.board && <p className="text-xs text-rose-400">{errors.board}</p>}
                   </div>
                 </div>
               </div>
@@ -512,7 +646,7 @@ export function OnboardingWizard() {
                     <label className="text-xs font-medium text-slate-300">Degree Program</label>
                     <input
                       type="text"
-                      value={draft.stageData.undergraduate?.degree || draft.identity.degreeProgram || "BTech"}
+                      value={draft.stageData.undergraduate?.degree ?? draft.identity.degreeProgram}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -538,13 +672,14 @@ export function OnboardingWizard() {
                       placeholder="e.g. BTech"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.degree && <p className="text-xs text-rose-400">{errors.degree}</p>}
                   </div>
 
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-slate-300">Branch / Major</label>
                     <input
                       type="text"
-                      value={draft.stageData.undergraduate?.branch || draft.identity.branch || "Computer Science"}
+                      value={draft.stageData.undergraduate?.branch ?? draft.identity.branch}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -570,6 +705,7 @@ export function OnboardingWizard() {
                       placeholder="e.g. Computer Science & Engineering"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.branch && <p className="text-xs text-rose-400">{errors.branch}</p>}
                   </div>
                 </div>
 
@@ -609,12 +745,19 @@ export function OnboardingWizard() {
                     <label className="text-xs font-medium text-slate-300">Current Academic Year</label>
                     <select
                       value={draft.identity.academicYear}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextYear = e.target.value as AcademicYear;
                         setDraft((prev) => ({
                           ...prev,
-                          identity: { ...prev.identity, academicYear: e.target.value as AcademicYear },
-                        }))
-                      }
+                          identity: { ...prev.identity, academicYear: nextYear },
+                          stageData: {
+                            ...prev.stageData,
+                            undergraduate: prev.stageData.undergraduate
+                              ? { ...prev.stageData.undergraduate, currentYear: nextYear }
+                              : undefined,
+                          },
+                        }));
+                      }}
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     >
                       <option value="1st-year">1st Year (Freshman)</option>
@@ -635,7 +778,7 @@ export function OnboardingWizard() {
                     <label className="text-xs font-medium text-slate-300">Completed Degree</label>
                     <input
                       type="text"
-                      value={draft.stageData.postGraduate?.completedDegree || "BTech"}
+                      value={draft.stageData.postGraduate?.completedDegree ?? "BTech"}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -659,13 +802,14 @@ export function OnboardingWizard() {
                       placeholder="e.g. BTech CSE / BCA"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.completedDegree && <p className="text-xs text-rose-400">{errors.completedDegree}</p>}
                   </div>
 
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-slate-300">Specialization</label>
                     <input
                       type="text"
-                      value={draft.stageData.postGraduate?.specialization || "Computer Science"}
+                      value={draft.stageData.postGraduate?.specialization ?? "Computer Science"}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -689,6 +833,7 @@ export function OnboardingWizard() {
                       placeholder="e.g. Information Technology"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.specialization && <p className="text-xs text-rose-400">{errors.specialization}</p>}
                   </div>
                 </div>
 
@@ -787,13 +932,14 @@ export function OnboardingWizard() {
                       placeholder="e.g. QA Automation Engineer"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.currentRole && <p className="text-xs text-rose-400">{errors.currentRole}</p>}
                   </div>
 
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-slate-300">Current Industry</label>
                     <input
                       type="text"
-                      value={draft.stageData.workingProfessional?.currentIndustry || "IT Services"}
+                      value={draft.stageData.workingProfessional?.currentIndustry ?? "IT Services"}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
@@ -817,6 +963,7 @@ export function OnboardingWizard() {
                       placeholder="e.g. IT Services, FinTech, Consulting"
                       className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                     />
+                    {errors.currentIndustry && <p className="text-xs text-rose-400">{errors.currentIndustry}</p>}
                   </div>
                 </div>
 
@@ -915,6 +1062,7 @@ export function OnboardingWizard() {
                       );
                     })}
                   </div>
+                  {errors.favoriteSchoolSubjects && <p className="text-xs text-rose-400">{errors.favoriteSchoolSubjects}</p>}
                 </div>
               </div>
             )}
@@ -973,6 +1121,7 @@ export function OnboardingWizard() {
                       );
                     })}
                   </div>
+                  {errors.entranceExamInterests && <p className="text-xs text-rose-400">{errors.entranceExamInterests}</p>}
                 </div>
 
                 <div className="space-y-2 pt-2">
@@ -1024,6 +1173,7 @@ export function OnboardingWizard() {
                       );
                     })}
                   </div>
+                  {errors.preferredUgCourses && <p className="text-xs text-rose-400">{errors.preferredUgCourses}</p>}
                 </div>
               </div>
             )}
@@ -1058,6 +1208,7 @@ export function OnboardingWizard() {
                       </div>
                     ))}
                   </div>
+                  {errors.currentSkills && <p className="text-xs text-rose-400">{errors.currentSkills}</p>}
                 </div>
               </div>
             )}
@@ -1116,12 +1267,68 @@ export function OnboardingWizard() {
                       );
                     })}
                   </div>
+                  {errors.existingSkills && <p className="text-xs text-rose-400">{errors.existingSkills}</p>}
                 </div>
               </div>
             )}
 
             {stage === "working-professional" && (
               <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-300">Current Technical &amp; Domain Skills</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {[
+                      "JavaScript / TypeScript",
+                      "Python",
+                      "Java / Spring Boot",
+                      "SQL & Databases",
+                      "Cloud (AWS / GCP / Azure)",
+                      "Product & Project Management",
+                      "Data Analysis & BI",
+                      "UI/UX & Systems Design",
+                      "DevOps & CI/CD",
+                    ].map((sk) => {
+                      const selected = draft.stageData.workingProfessional?.currentSkills?.includes(sk);
+                      return (
+                        <button
+                          key={sk}
+                          type="button"
+                          onClick={() => {
+                            const cur = draft.stageData.workingProfessional?.currentSkills || [];
+                            const next = cur.includes(sk) ? cur.filter((s) => s !== sk) : [...cur, sk];
+                            setDraft((prev) => ({
+                              ...prev,
+                              stageData: {
+                                ...prev.stageData,
+                                workingProfessional: {
+                                  ...(prev.stageData.workingProfessional || {
+                                    currentRole: "Engineer",
+                                    currentIndustry: "IT Services",
+                                    yearsOfExperience: 2,
+                                    targetRole: "",
+                                    targetIndustry: "Tech",
+                                    transitionGoal: "switch-role",
+                                    upskillingInterests: [],
+                                  }),
+                                  currentSkills: next,
+                                },
+                              },
+                            }));
+                          }}
+                          className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                            selected
+                              ? "bg-[#176B50]/20 border-[#176B50] text-white"
+                              : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          {sk}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {errors.currentSkills && <p className="text-xs text-rose-400">{errors.currentSkills}</p>}
+                </div>
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-300">Target Role or Career Goal</label>
                   <input
@@ -1150,57 +1357,7 @@ export function OnboardingWizard() {
                     placeholder="e.g. Senior Full-Stack Engineer / Cloud Architect"
                     className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white"
                   />
-                </div>
-
-                <div className="space-y-2 pt-2">
-                  <label className="text-xs font-medium text-slate-300">High-Impact Upskilling Interests</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      "System Design & Distributed Architectures",
-                      "Cloud Infrastructure (AWS/GCP/K8s)",
-                      "Generative AI & LLM Systems",
-                      "Microservices & Performance Tuning",
-                      "Team Technical Leadership",
-                      "DevOps & CI/CD Pipelines",
-                    ].map((int) => {
-                      const selected = draft.stageData.workingProfessional?.upskillingInterests?.includes(int);
-                      return (
-                        <button
-                          key={int}
-                          type="button"
-                          onClick={() => {
-                            const cur = draft.stageData.workingProfessional?.upskillingInterests || [];
-                            const next = cur.includes(int) ? cur.filter((i) => i !== int) : [...cur, int];
-                            setDraft((prev) => ({
-                              ...prev,
-                              stageData: {
-                                ...prev.stageData,
-                                workingProfessional: {
-                                  ...(prev.stageData.workingProfessional || {
-                                    currentRole: "Engineer",
-                                    currentIndustry: "Tech",
-                                    yearsOfExperience: 2,
-                                    currentSkills: [],
-                                    targetRole: "",
-                                    targetIndustry: "Tech",
-                                    transitionGoal: "switch-role",
-                                  }),
-                                  upskillingInterests: next,
-                                },
-                              },
-                            }));
-                          }}
-                          className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
-                            selected
-                              ? "bg-[#3B82F6]/15 border-[#3B82F6] text-white"
-                              : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
-                          }`}
-                        >
-                          {int}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {errors.targetRole && <p className="text-xs text-rose-400">{errors.targetRole}</p>}
                 </div>
               </div>
             )}
@@ -1211,14 +1368,252 @@ export function OnboardingWizard() {
         {step === 3 && (
           <div className="space-y-5">
             <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800/80 pb-2">
-              <span>Step 3 of 3 · Study Budget & Goals</span>
+              <span>Step 3 of 3 · Study Budget &amp; Goals</span>
               <span>{CAREER_STAGE_LABELS[stage]}</span>
             </div>
+
+            {/* Stage-specific focus areas required for Step 3 */}
+            {stage === "undergraduate" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-300">
+                    Primary Problem Focus &amp; Career Sectors (Select 1 or more)
+                  </label>
+                  <span className="text-[11px] font-mono text-[#C9A45C]">
+                    {draft.discoveryTraits.problemFocus.length} selected
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {PROBLEM_FOCUS_OPTIONS.map((focus) => {
+                    const selected = draft.discoveryTraits.problemFocus.includes(focus);
+                    return (
+                      <button
+                        key={focus}
+                        type="button"
+                        onClick={() => {
+                          const cur = draft.discoveryTraits.problemFocus;
+                          const next = cur.includes(focus)
+                            ? cur.filter((f) => f !== focus)
+                            : [...cur, focus];
+                          setDraft((prev) => ({
+                            ...prev,
+                            discoveryTraits: {
+                              ...prev.discoveryTraits,
+                              problemFocus: next,
+                            },
+                          }));
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-[#176B50]/20 border-[#176B50] text-white font-medium"
+                            : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {focus}
+                      </button>
+                    );
+                  })}
+                </div>
+                {errors.problemFocus && <p className="text-xs text-rose-400">{errors.problemFocus}</p>}
+              </div>
+            )}
+
+            {(stage === "class-10" || stage === "class-12") && (
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-300">
+                  Career Interest Areas (Select 1 or more)
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    "Engineering & Software",
+                    "Medicine & Healthcare",
+                    "Civil Services & Governance",
+                    "Finance, Banking & Commerce",
+                    "Law & Legal Studies",
+                    "Design, Architecture & Media",
+                    "Scientific Research",
+                    "Defence & Armed Forces",
+                    "Business & Entrepreneurship",
+                  ].map((interest) => {
+                    const currentInterests =
+                      stage === "class-10"
+                        ? draft.stageData.class10?.careerInterests || []
+                        : draft.stageData.class12?.careerInterests || [];
+                    const selected = currentInterests.includes(interest);
+                    return (
+                      <button
+                        key={interest}
+                        type="button"
+                        onClick={() => {
+                          const next = selected
+                            ? currentInterests.filter((item) => item !== interest)
+                            : [...currentInterests, interest];
+                          setDraft((prev) => ({
+                            ...prev,
+                            stageData: {
+                              ...prev.stageData,
+                              ...(stage === "class-10"
+                                ? {
+                                    class10: {
+                                      ...(prev.stageData.class10 || {
+                                        educationStatus: "Class 10 Student",
+                                        board: "CBSE",
+                                        favoriteSchoolSubjects: [],
+                                        preferredStream: "MPC",
+                                        locationPreference: "Metro",
+                                        languagePreference: "English",
+                                      }),
+                                      careerInterests: next,
+                                    },
+                                  }
+                                : {
+                                    class12: {
+                                      ...(prev.stageData.class12 || {
+                                        stream: "MPC",
+                                        board: "CBSE",
+                                        completionYear: 2026,
+                                        entranceExamInterests: [],
+                                        preferredUgCourses: [],
+                                        targetColleges: [],
+                                        locationPreference: "Metro",
+                                      }),
+                                      careerInterests: next,
+                                    },
+                                  }),
+                            },
+                          }));
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-[#176B50]/20 border-[#176B50] text-white font-medium"
+                            : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {interest}
+                      </button>
+                    );
+                  })}
+                </div>
+                {errors.careerInterests && <p className="text-xs text-rose-400">{errors.careerInterests}</p>}
+              </div>
+            )}
+
+            {stage === "post-graduate" && (
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-300">
+                  Target Roles &amp; Post-Graduation Pathways (Select 1 or more)
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {[
+                    "Full-Stack / Backend Engineer",
+                    "Data Scientist / AI Engineer",
+                    "UPSC / State PSC / Govt Exams",
+                    "GATE / M.Tech / Higher Research",
+                    "CAT / MBA & Management",
+                    "Banking & Financial Services",
+                  ].map((role) => {
+                    const cur = draft.stageData.postGraduate?.targetRoles || [];
+                    const selected = cur.includes(role);
+                    return (
+                      <button
+                        key={role}
+                        type="button"
+                        onClick={() => {
+                          const next = selected ? cur.filter((r) => r !== role) : [...cur, role];
+                          setDraft((prev) => ({
+                            ...prev,
+                            stageData: {
+                              ...prev.stageData,
+                              postGraduate: {
+                                ...(prev.stageData.postGraduate || {
+                                  completedDegree: "BTech",
+                                  specialization: "Computer Science",
+                                  graduationYear: 2024,
+                                  existingSkills: [],
+                                  completedProjectsSummary: "",
+                                  workExperienceMonths: 0,
+                                  primaryGoal: "entry-level-job",
+                                }),
+                                targetRoles: next,
+                              },
+                            },
+                          }));
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-[#176B50]/20 border-[#176B50] text-white font-medium"
+                            : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {role}
+                      </button>
+                    );
+                  })}
+                </div>
+                {errors.targetRoles && <p className="text-xs text-rose-400">{errors.targetRoles}</p>}
+              </div>
+            )}
+
+            {stage === "working-professional" && (
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-300">
+                  High-Impact Upskilling Interests (Select 1 or more)
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {[
+                    "System Design & Distributed Architectures",
+                    "Cloud Infrastructure (AWS/GCP/K8s)",
+                    "Generative AI & LLM Systems",
+                    "Microservices & Performance Tuning",
+                    "Team Technical Leadership",
+                    "DevOps & CI/CD Pipelines",
+                  ].map((int) => {
+                    const cur = draft.stageData.workingProfessional?.upskillingInterests || [];
+                    const selected = cur.includes(int);
+                    return (
+                      <button
+                        key={int}
+                        type="button"
+                        onClick={() => {
+                          const next = selected ? cur.filter((i) => i !== int) : [...cur, int];
+                          setDraft((prev) => ({
+                            ...prev,
+                            stageData: {
+                              ...prev.stageData,
+                              workingProfessional: {
+                                ...(prev.stageData.workingProfessional || {
+                                  currentRole: "Engineer",
+                                  currentIndustry: "Tech",
+                                  yearsOfExperience: 2,
+                                  currentSkills: [],
+                                  targetRole: "",
+                                  targetIndustry: "Tech",
+                                  transitionGoal: "switch-role",
+                                }),
+                                upskillingInterests: next,
+                              },
+                            },
+                          }));
+                        }}
+                        className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-[#176B50]/20 border-[#176B50] text-white font-medium"
+                            : "border-slate-800 bg-[#0B1221] text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        {int}
+                      </button>
+                    );
+                  })}
+                </div>
+                {errors.upskillingInterests && <p className="text-xs text-rose-400">{errors.upskillingInterests}</p>}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-slate-300">Weekly Preparation Budget (Hours/Week)</label>
-                <span className="text-xs font-mono font-bold text-[#3B82F6]">
+                <span className="text-xs font-mono font-bold text-[#C9A45C]">
                   {draft.identity.weeklyHoursAvailable} hrs/wk
                 </span>
               </div>
@@ -1233,13 +1628,14 @@ export function OnboardingWizard() {
                     identity: { ...prev.identity, weeklyHoursAvailable: Number(e.target.value) },
                   }))
                 }
-                className="w-full accent-[#3B82F6] cursor-pointer"
+                className="w-full accent-[#176B50] cursor-pointer"
               />
               <div className="flex justify-between text-[11px] text-slate-500 font-mono">
                 <span>2 hrs (Light)</span>
                 <span>12 hrs (Balanced)</span>
                 <span>40 hrs (Intensive)</span>
               </div>
+              {errors.weeklyHoursAvailable && <p className="text-xs text-rose-400">{errors.weeklyHoursAvailable}</p>}
             </div>
 
             <div className="space-y-1.5 pt-2">
@@ -1254,10 +1650,25 @@ export function OnboardingWizard() {
                   }))
                 }
                 placeholder="Describe what you want to achieve in the next 12 months..."
-                className="w-full p-3 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#3B82F6]"
+                className="w-full p-3 rounded-xl border border-slate-700 bg-[#0B1221] text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#176B50]"
               />
               {errors.twelveMonthGoal && <p className="text-xs text-rose-400">{errors.twelveMonthGoal}</p>}
             </div>
+          </div>
+        )}
+
+        {/* Visible validation summary banner so errors never block navigation silently */}
+        {Object.keys(errors).length > 0 && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs text-rose-200 space-y-1"
+          >
+            <div className="font-semibold text-rose-300">Please fix the following before continuing:</div>
+            <ul className="list-disc list-inside space-y-0.5">
+              {Object.values(errors).map((msg, idx) => (
+                <li key={idx}>{msg}</li>
+              ))}
+            </ul>
           </div>
         )}
 
@@ -1266,8 +1677,9 @@ export function OnboardingWizard() {
           {step > 1 ? (
             <button
               type="button"
+              disabled={saving}
               onClick={() => setStep(step - 1)}
-              className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-300 transition-colors cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-300 transition-colors cursor-pointer flex items-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back</span>
@@ -1275,8 +1687,9 @@ export function OnboardingWizard() {
           ) : step === 1 ? (
             <button
               type="button"
+              disabled={saving}
               onClick={() => setStep(0)}
-              className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-300 transition-colors cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-300 transition-colors cursor-pointer flex items-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Change Stage</span>
@@ -1290,7 +1703,7 @@ export function OnboardingWizard() {
               type="button"
               onClick={handleNext}
               disabled={saving}
-              className="px-5 py-2 rounded-lg bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer flex items-center gap-1.5"
+              className="px-5 py-2 rounded-lg bg-[#176B50] hover:bg-emerald-700 disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer flex items-center gap-1.5"
             >
               <span>{step === 3 ? (saving ? "Saving..." : "Complete & Enter Dashboard") : "Next Step"}</span>
               <ArrowRight className="w-3.5 h-3.5" />

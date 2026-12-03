@@ -6,6 +6,7 @@ import {
   generateNextBestActions,
 } from "../src/domain/careerIntelligence.ts";
 import {
+  applyProfileEditsPreservingCareerState,
   transitionProfileToNewStage,
   validateStageOnboardingStep,
 } from "../src/domain/onboardingValidation.ts";
@@ -118,6 +119,38 @@ describe("CareerOS 3.0 — Five-Stage Onboarding & Adaptive Intelligence Tests",
       c12.preferredUgCourses = ["BTech CSE"];
       const errorsStep2Fixed = validateStageOnboardingStep("class-12", 2, draft);
       assert.equal(Object.keys(errorsStep2Fixed).length, 0);
+    });
+
+    it("validates Undergraduate onboarding step 1 to 2 to 3 transition successfully", () => {
+      const draft = createDefaultStudentProfile({ id: "draft-ug" });
+      draft.careerStage = "undergraduate";
+      draft.identity.fullName = "Rahul Sharma";
+      draft.stageData.undergraduate = {
+        degree: "BTech",
+        branch: "Computer Science",
+        institution: "IIT",
+        currentYear: "2nd-year",
+        graduationYear: 2027,
+        technicalSkills: [],
+        nonTechnicalSkills: [],
+        careerGoals: [],
+        preferredLanguages: [],
+      };
+
+      // Step 1 validation
+      const errorsStep1 = validateStageOnboardingStep("undergraduate", 1, draft);
+      assert.equal(Object.keys(errorsStep1).length, 0);
+
+      // Step 2 validation (Technical baseline comfort)
+      const errorsStep2 = validateStageOnboardingStep("undergraduate", 2, draft);
+      assert.equal(Object.keys(errorsStep2).length, 0, "Step 2 should pass with default baseline skills");
+
+      // Step 3 validation (Goal and hours)
+      draft.identity.weeklyHoursAvailable = 10;
+      draft.discoveryTraits.twelveMonthGoal = "Build full-stack applications and secure internship";
+      draft.discoveryTraits.problemFocus = ["Consumer Web & Mobile Products"];
+      const errorsStep3 = validateStageOnboardingStep("undergraduate", 3, draft);
+      assert.equal(Object.keys(errorsStep3).length, 0);
     });
 
     it("validates Post-Graduate onboarding fields requiring degree and target roles", () => {
@@ -479,6 +512,211 @@ describe("CareerOS 3.0 — Five-Stage Onboarding & Adaptive Intelligence Tests",
       assert.equal(loaded.stageData.undergraduate?.degree, "BTech");
       assert.deepEqual(loaded.stageHistory, []);
       assert.equal(loaded.discoveryTraits.twelveMonthGoal, "Transition to embedded systems");
+    });
+  });
+
+  describe("8. End-to-End Stage Onboarding Step 1 -> 2 -> 3 -> Complete & Persistence Regression", () => {
+    it("reproduces and guards Undergraduate Step 3 problemFocus validation and completes submission cleanly", async () => {
+      const storage = new MemoryStorage();
+      const repo = new LocalStorageProfileRepository({ storage });
+
+      const existing = createDefaultStudentProfile({ id: "ug-complete-reg" });
+      existing.careerState.targetCareerId = "fullstack-engineering";
+      existing.careerState.shortlistedCareerIds = ["fullstack-engineering"];
+
+      const draft: StudentProfile = JSON.parse(JSON.stringify(existing));
+      draft.careerStage = "undergraduate";
+
+      // Step 1: Identity & education context
+      draft.identity.fullName = "Rohan Kulkarni";
+      draft.identity.degreeProgram = "BTech";
+      draft.identity.branch = "Computer Science & Engineering (CSE)";
+      draft.identity.academicYear = "2nd-year";
+      draft.stageData.undergraduate = {
+        degree: "BTech",
+        branch: "Computer Science & Engineering (CSE)",
+        institution: "IIIT Hyderabad",
+        currentYear: "2nd-year",
+        graduationYear: 2027,
+        technicalSkills: [],
+        nonTechnicalSkills: [],
+        careerGoals: [],
+        preferredLanguages: [],
+      };
+      assert.deepEqual(validateStageOnboardingStep("undergraduate", 1, draft), {});
+
+      // Step 2: Technical baseline comfort
+      draft.currentSkills = draft.currentSkills.map((s) =>
+        s.skillId === "python-basics" ? { ...s, proficiency: "intermediate" } : s
+      );
+      assert.deepEqual(validateStageOnboardingStep("undergraduate", 2, draft), {});
+
+      // Step 3 without problemFocus must fail with a specific problemFocus error (exact prior silent failure root cause)
+      draft.identity.weeklyHoursAvailable = 14;
+      draft.discoveryTraits.twelveMonthGoal = "Secure a software engineering summer internship and ship 2 projects";
+      draft.discoveryTraits.problemFocus = [];
+      const missingFocusErrors = validateStageOnboardingStep("undergraduate", 3, draft);
+      assert.ok(missingFocusErrors.problemFocus, "Step 3 must report missing problemFocus explicitly");
+
+      // Step 3 with invalid weeklyHoursAvailable or short twelveMonthGoal must also fail cleanly
+      draft.discoveryTraits.problemFocus = ["Artificial Intelligence & Automation"];
+      draft.identity.weeklyHoursAvailable = 0;
+      const badHoursErrors = validateStageOnboardingStep("undergraduate", 3, draft);
+      assert.ok(badHoursErrors.weeklyHoursAvailable);
+
+      draft.identity.weeklyHoursAvailable = 14;
+      draft.discoveryTraits.twelveMonthGoal = "short";
+      const shortGoalErrors = validateStageOnboardingStep("undergraduate", 3, draft);
+      assert.ok(shortGoalErrors.twelveMonthGoal);
+
+      // Step 3 fully populated passes and persists through applyProfileEditsPreservingCareerState + repository
+      draft.discoveryTraits.twelveMonthGoal = "Secure a software engineering summer internship and ship 2 projects";
+      assert.deepEqual(validateStageOnboardingStep("undergraduate", 3, draft), {});
+
+      const completed = applyProfileEditsPreservingCareerState(
+        existing,
+        {
+          identity: draft.identity,
+          discoveryTraits: {
+            ...draft.discoveryTraits,
+            favoriteSubjects: ["Python Basics"],
+            naturalActivities: [...draft.discoveryTraits.problemFocus],
+          },
+          currentSkills: draft.currentSkills,
+          careerStage: "undergraduate",
+          stageData: draft.stageData,
+        },
+        { completeDiscovery: true, onboardingStep: 3 }
+      );
+
+      const saved = await repo.save(completed);
+      const reloaded = await repo.load();
+
+      assert.ok(reloaded);
+      assert.equal(saved.moduleProgress.discoverCompleted, true);
+      assert.equal(reloaded.moduleProgress.discoverCompleted, true);
+      assert.equal(reloaded.moduleProgress.onboardingStep, 3);
+      assert.equal(reloaded.identity.fullName, "Rohan Kulkarni");
+      assert.equal(reloaded.identity.weeklyHoursAvailable, 14);
+      assert.deepEqual(reloaded.discoveryTraits.problemFocus, ["Artificial Intelligence & Automation"]);
+      assert.equal(
+        reloaded.discoveryTraits.twelveMonthGoal,
+        "Secure a software engineering summer internship and ship 2 projects"
+      );
+      assert.equal(reloaded.careerState.targetCareerId, "fullstack-engineering");
+      assert.deepEqual(reloaded.careerState.shortlistedCareerIds, ["fullstack-engineering"]);
+    });
+
+    it("completes Step 1 -> Step 2 -> Step 3 validation and persistence across all 5 career stages", async () => {
+      const storage = new MemoryStorage();
+      const repo = new LocalStorageProfileRepository({ storage });
+
+      const buildStageScenario = (stage: CareerStage): StudentProfile => {
+        const draft = createDefaultStudentProfile({ id: `reg-${stage}` });
+        draft.careerStage = stage;
+        draft.identity.fullName = `Test User ${stage}`;
+        draft.identity.weeklyHoursAvailable = 12;
+        draft.discoveryTraits.twelveMonthGoal = `Complete 12-month milestone for ${stage}`;
+
+        if (stage === "class-10") {
+          const c10: Class10StageData = {
+            educationStatus: "Class 10 Student",
+            board: "CBSE",
+            favoriteSchoolSubjects: ["Mathematics", "Computer Science / Coding"],
+            preferredStream: "MPC",
+            careerInterests: ["Engineering & Software"],
+            locationPreference: "Metro",
+            languagePreference: "English",
+          };
+          draft.stageData.class10 = c10;
+        } else if (stage === "class-12") {
+          const c12: Class12StageData = {
+            stream: "MPC",
+            board: "CBSE",
+            completionYear: 2026,
+            entranceExamInterests: ["JEE Main", "BITSAT"],
+            preferredUgCourses: ["B.Tech / B.E. (Engineering)"],
+            targetColleges: [],
+            locationPreference: "Metro",
+            careerInterests: ["Engineering & Software"],
+          };
+          draft.stageData.class12 = c12;
+        } else if (stage === "undergraduate") {
+          draft.discoveryTraits.problemFocus = ["Consumer Web & Mobile Products"];
+          draft.stageData.undergraduate = {
+            degree: "BTech",
+            branch: "CSE",
+            institution: "NIT",
+            currentYear: "2nd-year",
+            graduationYear: 2027,
+            technicalSkills: [],
+            nonTechnicalSkills: [],
+            careerGoals: [],
+            preferredLanguages: [],
+          };
+        } else if (stage === "post-graduate") {
+          const pg: PostGraduateStageData = {
+            completedDegree: "BTech",
+            specialization: "Computer Science",
+            graduationYear: 2024,
+            existingSkills: ["Python", "SQL & Relational DBs"],
+            completedProjectsSummary: "",
+            workExperienceMonths: 0,
+            primaryGoal: "entry-level-job",
+            targetRoles: ["Full-Stack / Backend Engineer"],
+          };
+          draft.stageData.postGraduate = pg;
+        } else if (stage === "working-professional") {
+          const wp: WorkingProfessionalStageData = {
+            currentRole: "Backend Developer",
+            currentIndustry: "FinTech",
+            yearsOfExperience: 3,
+            currentSkills: ["Java / Spring Boot", "SQL & Databases"],
+            targetRole: "Staff Backend Architect",
+            targetIndustry: "Product Tech",
+            transitionGoal: "promotion",
+            upskillingInterests: ["System Design & Distributed Architectures"],
+          };
+          draft.stageData.workingProfessional = wp;
+        }
+
+        return draft;
+      };
+
+      const stages: CareerStage[] = [
+        "class-10",
+        "class-12",
+        "undergraduate",
+        "post-graduate",
+        "working-professional",
+      ];
+
+      for (const stage of stages) {
+        const draft = buildStageScenario(stage);
+
+        assert.deepEqual(validateStageOnboardingStep(stage, 1, draft), {}, `${stage} Step 1 failed`);
+        assert.deepEqual(validateStageOnboardingStep(stage, 2, draft), {}, `${stage} Step 2 failed`);
+        assert.deepEqual(validateStageOnboardingStep(stage, 3, draft), {}, `${stage} Step 3 failed`);
+
+        const completed = applyProfileEditsPreservingCareerState(
+          createDefaultStudentProfile({ id: `existing-${stage}` }),
+          {
+            identity: draft.identity,
+            discoveryTraits: draft.discoveryTraits,
+            currentSkills: draft.currentSkills,
+            careerStage: stage,
+            stageData: draft.stageData,
+          },
+          { completeDiscovery: true, onboardingStep: 3 }
+        );
+
+        await repo.save(completed);
+        const loaded = await repo.load();
+        assert.ok(loaded, `${stage} failed to reload`);
+        assert.equal(loaded.careerStage, stage);
+        assert.equal(loaded.moduleProgress.discoverCompleted, true);
+        assert.equal(loaded.moduleProgress.onboardingStep, 3);
+      }
     });
   });
 });

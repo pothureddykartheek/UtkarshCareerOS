@@ -186,8 +186,8 @@ export function validateUndergraduateStep(
       errors.branch = "Please specify your branch or major.";
     }
   } else if (step === 2) {
-    if (!draft.discoveryTraits.favoriteSubjects || draft.discoveryTraits.favoriteSubjects.length === 0) {
-      errors.favoriteSubjects = "Select at least 1 favorite subject.";
+    if (!draft.currentSkills || draft.currentSkills.length === 0) {
+      errors.currentSkills = "Please configure your technical baseline skills.";
     }
   } else if (step === 3) {
     if (!draft.discoveryTraits.problemFocus || draft.discoveryTraits.problemFocus.length === 0) {
