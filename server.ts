@@ -103,17 +103,73 @@ function sendApiError(res: Response, routeLabel: string, err: unknown, fallbackM
   });
 }
 
+const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
+function rateLimiter(limit: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    let record = rateLimitMap.get(ip);
+    if (!record || now > record.resetTime) {
+      record = { count: 1, resetTime: now + windowMs };
+      rateLimitMap.set(ip, record);
+    } else {
+      record.count++;
+      if (record.count > limit) {
+        res.status(429).json({
+          errorCode: "RATE_LIMIT_EXCEEDED",
+          error: "Too many requests. Please slow down and try again in a moment.",
+        });
+        return;
+      }
+    }
+    next();
+  };
+}
+
 async function createServer() {
   const app = express();
   app.disable("x-powered-by");
 
   app.use(express.json({ limit: "1mb" }));
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Referrer-Policy", "no-referrer");
+  // CORS middleware
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
     next();
   });
+
+  // Secure HTTP Headers
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("X-XSS-Protection", "0");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https:;"
+    );
+    next();
+  });
+
+  // Global API rate limiter (60 req / min)
+  app.use("/api/", rateLimiter(60, 60_000));
+
+  // Stricter rate limiter for AI generation endpoints (20 req / min)
+  app.use(
+    ["/api/discover/", "/api/roadmap/", "/api/learn/", "/api/agent/", "/api/assessment/"],
+    rateLimiter(20, 60_000)
+  );
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.status(200).json({
