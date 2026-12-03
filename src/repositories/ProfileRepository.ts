@@ -318,6 +318,16 @@ export function validateAndMigrateProfile(raw: unknown): StudentProfile {
       completedActionIds: asStringArray(rawOutputs.completedActionIds),
       completedMilestoneTitles: asStringArray(rawOutputs.completedMilestoneTitles),
       completedProjectTitles: asStringArray(rawOutputs.completedProjectTitles),
+      bookmarkedOpportunityIds: asStringArray(rawOutputs.bookmarkedOpportunityIds),
+      projects: Array.isArray(rawOutputs.projects)
+        ? (rawOutputs.projects as StudentProfile["discoveryOutputs"]["projects"])
+        : undefined,
+      jobApplications: Array.isArray(rawOutputs.jobApplications)
+        ? (rawOutputs.jobApplications as StudentProfile["discoveryOutputs"]["jobApplications"])
+        : undefined,
+      professionalIdentity: isPlainObject(rawOutputs.professionalIdentity)
+        ? (rawOutputs.professionalIdentity as unknown as StudentProfile["discoveryOutputs"]["professionalIdentity"])
+        : undefined,
       profileDirtySinceLastRecommend: Boolean(rawOutputs.profileDirtySinceLastRecommend),
     },
     moduleProgress: {

@@ -273,6 +273,13 @@ describe("Utkarsh CareerOS — Multi-Agent Intelligence Engine Integration Audit
     assert.equal(opportunities.status, "completed");
     assert.equal(opportunities.aiMeta?.isAiGenerated, true);
     assert.ok(opportunities.result?.opportunities.length);
+    assert.ok(
+      opportunities.result?.opportunities.every(
+        (o) =>
+          (o.verificationStatus === "verified" || o.verificationStatus === "unverified") &&
+          Boolean(o.officialDirectUrl)
+      )
+    );
 
     const identity = await runIdentityCoach(assessmentId, profile, strategist.result!, overrides);
     assert.equal(identity.status, "completed");

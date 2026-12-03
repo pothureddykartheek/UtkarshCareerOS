@@ -89,14 +89,19 @@ export interface OpportunityScoutResult {
   opportunities: Array<{
     id: string;
     name: string;
+    organizer: string | null;
     category: string;
     description: string;
     eligibility: string;
-    sourceUrl: string;
-    applicationUrl: string;
-    deadline?: string;
+    sourceUrl: string | null;
+    applicationUrl: string | null;
+    officialDirectUrl: string | null;
+    deadline: string;
     location: string;
-    verificationStatus: "verified-sample" | "unverified-live" | "unavailable";
+    stipendOrAward: string | null;
+    verificationStatus: "verified" | "unverified" | "sample";
+    verificationEvidence: string;
+    lastVerifiedDate: string | null;
     lastChecked: string;
   }>;
   liveRetrievalStatus: string;

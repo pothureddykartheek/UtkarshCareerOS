@@ -9,6 +9,8 @@ import {
 } from "../../src/data/careerCatalog.ts";
 import { CURATED_LEARNING_CATALOG } from "../../src/data/learningCatalog.ts";
 import { GOVERNMENT_RECRUITMENT_CATALOG } from "../../src/data/governmentRecruitmentCatalog.ts";
+import { OPPORTUNITIES_CATALOG } from "../../src/data/opportunitiesCatalog.ts";
+import { formatUnconfirmedField } from "../../src/domain/opportunityValidation.ts";
 import { executeStructuredGeminiWithFallback } from "../aiProvider.ts";
 import {
   DiscoverUpstreamError,
@@ -29,65 +31,47 @@ import type {
   SkillCoachResult,
 } from "./types.ts";
 
-interface VerifiedOpportunityRecord {
+interface CuratedOpportunityPoolRecord {
   id: string;
   name: string;
+  organizer: string | null;
   category: string;
   sector: string;
   description: string;
   eligibility: string;
-  sourceUrl: string;
-  applicationUrl: string;
+  sourceUrl: string | null;
+  applicationUrl: string | null;
+  officialDirectUrl: string | null;
   deadline: string;
   location: string;
-  verificationStatus: "verified-sample";
+  stipendOrAward: string | null;
+  verificationStatus: "verified" | "unverified";
+  verificationEvidence: string;
+  lastVerifiedDate: string | null;
 }
 
-const VERIFIED_OPPORTUNITY_POOL: VerifiedOpportunityRecord[] = [
-  ...CURATED_LEARNING_CATALOG.filter((e) => e.kind === "opportunity").map((e) => ({
-    id: e.id,
-    name: e.title,
-    category: e.id.includes("hackathon")
-      ? "Hackathon"
-      : e.id === "gsoc-program"
-        ? "Internship"
-        : e.id === "github-student-pack"
-          ? "Student Program"
-          : "Competition",
-    sector: "IT and Technology",
-    description: e.description,
-    eligibility: e.level === "beginner" ? "Open to enrolled college students & beginners" : "Open to university students",
-    sourceUrl: e.url,
-    applicationUrl: e.url,
-    deadline: "Seasonal / Annual Cycle",
-    location: "Global / Remote",
-    verificationStatus: "verified-sample" as const,
-  })),
-  {
-    id: "opp_innovate_india",
-    name: "Innovate India / Smart India Hackathon Portal",
-    category: "Hackathon",
-    sector: "IT and Technology",
-    description: "National innovation challenges and student hackathons hosted via MyGov Innovate India.",
-    eligibility: "Open to enrolled undergraduate and postgraduate students across India.",
-    sourceUrl: "https://innovateindia.mygov.in/",
-    applicationUrl: "https://innovateindia.mygov.in/",
-    deadline: "Check official portal cycle",
-    location: "Hybrid / All India",
-    verificationStatus: "verified-sample",
-  },
-  ...GOVERNMENT_RECRUITMENT_CATALOG.slice(0, 6).map((g) => ({
-    id: g.id,
-    name: g.name,
-    category: "Fellowship / Competitive Exam",
-    sector: g.sector,
-    description: `${g.organization} pathway for ${g.targetRole}.`,
-    eligibility: g.educationalQualification,
-    sourceUrl: g.officialNotificationUrl,
-    applicationUrl: g.officialNotificationUrl,
-    deadline: g.verifiedApplicationCycle,
-    location: "All India",
-    verificationStatus: "verified-sample" as const,
+const VERIFIED_OPPORTUNITY_POOL: CuratedOpportunityPoolRecord[] = [
+  ...OPPORTUNITIES_CATALOG.filter(
+    (entry): entry is typeof entry & { verificationStatus: "verified" | "unverified" } =>
+      entry.verificationStatus === "verified" || entry.verificationStatus === "unverified"
+  ).map((entry) => ({
+    id: entry.id,
+    name: entry.title,
+    organizer: entry.organizer,
+    category:
+      entry.category.charAt(0).toUpperCase() + entry.category.slice(1),
+    sector: entry.sector,
+    description: entry.description,
+    eligibility: formatUnconfirmedField(entry.eligibility),
+    sourceUrl: entry.officialDirectUrl,
+    applicationUrl: entry.officialDirectUrl,
+    officialDirectUrl: entry.officialDirectUrl,
+    deadline: formatUnconfirmedField(entry.deadline),
+    location: formatUnconfirmedField(entry.location),
+    stipendOrAward: entry.stipendOrAward,
+    verificationStatus: entry.verificationStatus,
+    verificationEvidence: entry.verificationEvidence,
+    lastVerifiedDate: entry.lastVerifiedDate,
   })),
 ];
 
@@ -795,14 +779,19 @@ function parseOpportunityScoutResponse(rawText: string): OpportunityScoutResult 
     resolved.push({
       id: rec.id,
       name: rec.name,
+      organizer: rec.organizer,
       category: rec.category,
       description: rec.description,
       eligibility: rec.eligibility,
       sourceUrl: rec.sourceUrl,
       applicationUrl: rec.applicationUrl,
+      officialDirectUrl: rec.officialDirectUrl,
       deadline: rec.deadline,
       location: rec.location,
+      stipendOrAward: rec.stipendOrAward,
       verificationStatus: rec.verificationStatus,
+      verificationEvidence: rec.verificationEvidence,
+      lastVerifiedDate: rec.lastVerifiedDate,
       lastChecked: checkedAt,
     });
   }
@@ -830,8 +819,10 @@ export async function runOpportunityScout(
   const poolIndex = VERIFIED_OPPORTUNITY_POOL.map((o) => ({
     id: o.id,
     name: o.name,
+    organizer: o.organizer,
     category: o.category,
     sector: o.sector,
+    verificationStatus: o.verificationStatus,
     eligibility: o.eligibility,
     description: o.description,
   }));
@@ -839,8 +830,9 @@ export async function runOpportunityScout(
   const execution = await executeStructuredGeminiWithFallback<OpportunityScoutResult>({
     featureName: "agent-opportunity-scout",
     prompt: [
-      "Select 2 to 5 best-fit verified hackathons, student programs, internships, or competitive opportunities for this user strictly from VERIFIED_OPPORTUNITY_POOL.",
-      "STRICT ANTI-FABRICATION RULE: Output ONLY exact `id` strings from VERIFIED_OPPORTUNITY_POOL in `selectedIds`. Never invent URLs or live deadlines.",
+      "Select 2 to 5 best-fit hackathons, student programs, internships, or competitions for this user strictly from VERIFIED_OPPORTUNITY_POOL.",
+      "Prefer items with `verificationStatus: \"verified\"` when matching the student's background.",
+      "STRICT ANTI-FABRICATION RULE: Output ONLY exact `id` strings from VERIFIED_OPPORTUNITY_POOL in `selectedIds`. Never invent URLs, eligibility, or live deadlines.",
       "",
       "STUDENT PROFILE:",
       JSON.stringify(summarizeProfileForAgent(profile), null, 2),
@@ -849,27 +841,35 @@ export async function runOpportunityScout(
       JSON.stringify(poolIndex, null, 2),
     ].join("\n"),
     systemInstruction:
-      "You are the Opportunity Scout specialist agent in Utkarsh CareerOS. Select only canonical verified IDs from the provided pool and return strict JSON.",
+      "You are the Opportunity Scout specialist agent in Utkarsh CareerOS. Select only canonical IDs from the provided pool and return strict JSON.",
     responseSchema: OPPORTUNITY_SCOUT_SCHEMA,
     validateAndParse: parseOpportunityScoutResponse,
     buildRuleBasedFallback: () => {
       const checkedAt = new Date().toISOString();
+      const verifiedOnly = VERIFIED_OPPORTUNITY_POOL.filter(
+        (rec) => rec.verificationStatus === "verified"
+      );
       return {
-        opportunities: VERIFIED_OPPORTUNITY_POOL.slice(0, 3).map((rec) => ({
+        opportunities: verifiedOnly.slice(0, 3).map((rec) => ({
           id: rec.id,
           name: rec.name,
+          organizer: rec.organizer,
           category: rec.category,
           description: rec.description,
           eligibility: rec.eligibility,
           sourceUrl: rec.sourceUrl,
           applicationUrl: rec.applicationUrl,
+          officialDirectUrl: rec.officialDirectUrl,
           deadline: rec.deadline,
           location: rec.location,
+          stipendOrAward: rec.stipendOrAward,
           verificationStatus: rec.verificationStatus,
+          verificationEvidence: rec.verificationEvidence,
+          lastVerifiedDate: rec.lastVerifiedDate,
           lastChecked: checkedAt,
         })),
         liveRetrievalStatus:
-          "Deterministic curated opportunity selection active (Not AI-generated). Verify live dates on official host portals.",
+          "Deterministic curated opportunity selection active (Not AI-generated). Unconfirmed dates remain marked 'Not confirmed'; check official direct URLs.",
       };
     },
     ...overrides,
@@ -881,7 +881,7 @@ export async function runOpportunityScout(
     execution.data,
     execution.aiMeta,
     Date.now() - startedAt,
-    ["Curated verified opportunity catalog (no fabricated URLs)"]
+    ["Curated verified & unverified opportunity catalog (no fabricated URLs or schedules)"]
   );
 }
 

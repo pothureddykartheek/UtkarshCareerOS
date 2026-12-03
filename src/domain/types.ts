@@ -323,6 +323,33 @@ export interface ProjectItem {
   milestones: Array<{ id: string; title: string; done: boolean }>;
 }
 
+export type OpportunityVerificationStatus = "verified" | "unverified" | "sample";
+
+export type OpportunityCategory =
+  | "hackathon"
+  | "internship"
+  | "competition"
+  | "scholarship"
+  | "workshop";
+
+export interface OpportunityRecord {
+  id: string;
+  title: string;
+  organizer: string | null;
+  category: OpportunityCategory;
+  sector: string;
+  description: string;
+  verificationStatus: OpportunityVerificationStatus;
+  officialDirectUrl: string | null;
+  verificationEvidence: string;
+  eligibility: string | null;
+  deadline: string | null;
+  location: string | null;
+  stipendOrAward: string | null;
+  lastVerifiedDate: string | null;
+  relatedCareerIds: string[];
+}
+
 export interface JobApplicationItem {
   id: string;
   title: string;
@@ -352,6 +379,7 @@ export interface DiscoveryOutputs {
   completedActionIds?: string[];
   completedMilestoneTitles?: string[];
   completedProjectTitles?: string[];
+  bookmarkedOpportunityIds?: string[];
   projects?: ProjectItem[];
   jobApplications?: JobApplicationItem[];
   professionalIdentity?: ProfessionalIdentityData;

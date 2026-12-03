@@ -784,6 +784,56 @@ export function CareerIntelligenceView() {
                               ))}
                             </div>
                           )}
+                        {(() => {
+                          const allOpps = [
+                            ...(report.sections[12]?.opportunities ?? []),
+                            ...(report.sections[13]?.scholarships ?? []),
+                          ];
+                          if (allOpps.length === 0) return null;
+                          return (
+                            <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                              <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                                Opportunity Scout Matches ({allOpps.length})
+                              </h4>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {allOpps.map((opp: any) => (
+                                  <div
+                                    key={opp.id}
+                                    className="p-3 rounded-xl border border-slate-800 bg-[#0B1221] space-y-1 text-xs"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-white">{opp.name}</span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                                          opp.verificationStatus === "verified"
+                                            ? "bg-emerald-500/20 text-emerald-300"
+                                            : opp.verificationStatus === "unverified"
+                                              ? "bg-amber-500/20 text-amber-300"
+                                              : "bg-purple-500/20 text-purple-200"
+                                        }`}
+                                      >
+                                        {opp.verificationStatus === "verified"
+                                          ? "Verified"
+                                          : opp.verificationStatus === "unverified"
+                                            ? "Unverified"
+                                            : "Sample"}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      Organizer: {opp.organizer ?? "Not confirmed"} · Deadline:{" "}
+                                      {opp.deadline ?? "Not confirmed"}
+                                    </div>
+                                    {opp.lastVerifiedDate && (
+                                      <div className="text-[11px] text-slate-500 font-mono">
+                                        Last verified: {opp.lastVerifiedDate}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </>

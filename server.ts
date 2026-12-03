@@ -31,7 +31,13 @@ import {
   validateSkillGapRequest,
 } from "./server/discoverService.ts";
 import { CURATED_LEARNING_CATALOG } from "./src/data/learningCatalog.ts";
+import { OPPORTUNITIES_CATALOG } from "./src/data/opportunitiesCatalog.ts";
 import { validateLearningCatalog } from "./src/domain/catalogValidation.ts";
+import {
+  filterOpportunities,
+  validateOpportunitiesCatalog,
+} from "./src/domain/opportunityValidation.ts";
+import type { OpportunityCategory, OpportunityVerificationStatus } from "./src/domain/types.ts";
 import { executeMultiAgentAssessment } from "./server/multiAgent/orchestrator.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -162,6 +168,51 @@ async function createServer() {
     res.status(200).json({
       entries: CURATED_LEARNING_CATALOG,
       validation,
+    });
+  });
+
+  app.get("/api/opportunities", (req: Request, res: Response) => {
+    const rawStatus = typeof req.query.status === "string" ? req.query.status.trim() : "all";
+    const rawCategory = typeof req.query.category === "string" ? req.query.category.trim() : "all";
+    const rawSector = typeof req.query.sector === "string" ? req.query.sector.trim() : "all";
+
+    const statusFilter: "all" | OpportunityVerificationStatus =
+      rawStatus === "verified" || rawStatus === "unverified" || rawStatus === "sample"
+        ? rawStatus
+        : "all";
+    const categoryFilter: "all" | OpportunityCategory =
+      rawCategory === "hackathon" ||
+      rawCategory === "internship" ||
+      rawCategory === "competition" ||
+      rawCategory === "scholarship" ||
+      rawCategory === "workshop"
+        ? rawCategory
+        : "all";
+
+    const validation = validateOpportunitiesCatalog(OPPORTUNITIES_CATALOG);
+    const filtered = filterOpportunities(OPPORTUNITIES_CATALOG, {
+      statusFilter,
+      categoryFilter,
+      sectorFilter: rawSector,
+    });
+
+    res.status(200).json({
+      ok: validation.valid,
+      policy:
+        "Verified opportunities require confirmed official direct URLs, organizer, eligibility evidence, and last-verified date. Unconfirmed fields display 'Not confirmed'. Illustrative samples carry zero external links or invented details.",
+      validation,
+      opportunities: filtered.all,
+      grouped: {
+        verified: filtered.verified,
+        unverified: filtered.unverified,
+        samples: filtered.samples,
+      },
+      counts: {
+        total: filtered.all.length,
+        verified: filtered.verified.length,
+        unverified: filtered.unverified.length,
+        sample: filtered.samples.length,
+      },
     });
   });
 

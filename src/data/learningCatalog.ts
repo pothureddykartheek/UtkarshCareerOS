@@ -427,8 +427,8 @@ export const CURATED_LEARNING_CATALOG: CuratedCatalogEntry[] = [
     skillTags: ["git-github", "html-css-js", "llm-apps", "public-demos"],
     level: "beginner",
     cost: "free",
-    url: "https://mlh.io/seasons/2025/events",
-    description: "Beginner-friendly weekend student hackathons ideal for building first team projects.",
+    url: "https://mlh.io/events",
+    description: "Student hackathons organized across university and global seasons for building team software projects.",
   },
   {
     id: "github-student-pack",
