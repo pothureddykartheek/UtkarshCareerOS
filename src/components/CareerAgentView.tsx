@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { AlertTriangle, Bot, Send, Trash2 } from "lucide-react";
+import { AlertTriangle, Bot, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { getCareerTrackById } from "../data/careerCatalog.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
 import { AiProvenanceBanner, CuratedResourceList } from "./AiProvenanceBanner.tsx";
@@ -15,8 +15,10 @@ export function CareerAgentView() {
     profile,
     agentLoading,
     agentError,
+    lastFailedAgentMessage,
     sendAgentMessage,
     clearAgentHistory,
+    cancelAiRequest,
     startOnboarding,
   } = useCareerOS();
 
@@ -27,8 +29,10 @@ export function CareerAgentView() {
     e.preventDefault();
     if (!input.trim() || agentLoading) return;
     const msg = input.trim();
-    setInput("");
-    await sendAgentMessage(msg);
+    const succeeded = await sendAgentMessage(msg);
+    if (succeeded) {
+      setInput("");
+    }
   }
 
   if (!profile.moduleProgress.discoverCompleted) {
@@ -77,8 +81,9 @@ export function CareerAgentView() {
           {history.length > 0 && (
             <button
               type="button"
+              disabled={agentLoading}
               onClick={() => clearAgentHistory()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs font-medium text-slate-300 cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-300 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear Thread</span>
@@ -92,7 +97,9 @@ export function CareerAgentView() {
               key={q}
               type="button"
               disabled={agentLoading}
-              onClick={() => sendAgentMessage(q)}
+              onClick={() => {
+                void sendAgentMessage(q);
+              }}
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-800 bg-[#080E1A] hover:border-[#3B82F6]/60 text-xs text-slate-300 hover:text-white transition-colors text-left cursor-pointer disabled:opacity-50"
             >
               {q}
@@ -104,10 +111,45 @@ export function CareerAgentView() {
       {agentError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-4 flex items-center gap-3 text-sm text-rose-200"
+          className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-200"
         >
-          <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-          <span>{agentError}</span>
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <span>{agentError}</span>
+          </div>
+          {lastFailedAgentMessage && (
+            <button
+              type="button"
+              disabled={agentLoading}
+              onClick={() => {
+                void sendAgentMessage(lastFailedAgentMessage);
+              }}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-medium text-white cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {agentLoading && (
+        <div
+          aria-label="AI Career Agent thinking"
+          className="rounded-xl border border-[#3B82F6]/35 bg-[#111B2E] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200"
+        >
+          <div className="flex items-center gap-2.5">
+            <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin shrink-0" />
+            <span>Consulting AI Career Agent and resolving curated resources...</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => cancelAiRequest("agent")}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-md border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Cancel</span>
+          </button>
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Compass, RefreshCw, Sparkles, Target } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Compass, RefreshCw, Sparkles, Target, X } from "lucide-react";
 import { CAREER_CATALOG, CAREER_DOMAIN_LABELS, getCareerTrackById } from "../data/careerCatalog.ts";
 import type { SkillGapItem, SkillGapStatus } from "../domain/types.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
@@ -38,6 +38,7 @@ export function SkillGapsView() {
     skillGapLoading,
     skillGapError,
     runSkillGapAnalysis,
+    cancelAiRequest,
     startOnboarding,
   } = useCareerOS();
 
@@ -120,7 +121,8 @@ export function SkillGapsView() {
               id="skillGapCareerSelect"
               value={selectedTrack.id}
               onChange={(e) => setSelectedSkillGapCareerId(e.target.value)}
-              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+              disabled={skillGapLoading}
+              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none disabled:opacity-60"
             >
               {CAREER_CATALOG.map((track) => (
                 <option key={track.id} value={track.id}>
@@ -131,21 +133,33 @@ export function SkillGapsView() {
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => runSkillGapAnalysis(selectedTrack.id)}
-            disabled={skillGapLoading}
-            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${skillGapLoading ? "animate-spin" : ""}`} />
-            <span>
-              {skillGapLoading
-                ? "Analyzing Skill Gaps..."
-                : cachedReport
-                  ? "Refresh Analysis"
-                  : "Run Skill Gap Analysis"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => runSkillGapAnalysis(selectedTrack.id)}
+              disabled={skillGapLoading}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${skillGapLoading ? "animate-spin" : ""}`} />
+              <span>
+                {skillGapLoading
+                  ? "Analyzing Skill Gaps..."
+                  : cachedReport
+                    ? "Refresh Analysis"
+                    : "Run Skill Gap Analysis"}
+              </span>
+            </button>
+            {skillGapLoading && (
+              <button
+                type="button"
+                onClick={() => cancelAiRequest("skill-gaps")}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-sm font-medium text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -169,9 +183,9 @@ export function SkillGapsView() {
             type="button"
             onClick={() => runSkillGapAnalysis(selectedTrack.id)}
             disabled={skillGapLoading}
-            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-sm font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${skillGapLoading ? "animate-spin" : ""}`} />
             <span>Retry</span>
           </button>
         </div>
@@ -180,6 +194,20 @@ export function SkillGapsView() {
       {/* Loading Skeletons */}
       {skillGapLoading && (
         <section aria-label="Loading skill-gap diagnostic" className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-[#111B2E] p-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-sm text-slate-200">
+              <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin shrink-0" />
+              <span>Analyzing skill gaps for {selectedTrack.title}...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => cancelAiRequest("skill-gaps")}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel</span>
+            </button>
+          </div>
           {[1, 2, 3].map((idx) => (
             <div
               key={idx}
@@ -201,13 +229,14 @@ export function SkillGapsView() {
             No Diagnostic Saved for {selectedTrack.title} Yet
           </h2>
           <p className="text-sm text-slate-400 max-w-lg mx-auto">
-            Run a personalized Gemini skill-gap analysis to categorize prerequisites into Foundation
+            Run a personalized AI skill-gap analysis to categorize prerequisites into Foundation
             Met, Priority Next, and Long-Term Stretch with beginner-ready first steps.
           </p>
           <button
             type="button"
             onClick={() => runSkillGapAnalysis(selectedTrack.id)}
-            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 text-sm font-medium text-white cursor-pointer"
+            disabled={skillGapLoading}
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white cursor-pointer"
           >
             <span>Run Diagnostic Now</span>
           </button>

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { AlertTriangle, Check, Columns3, LayoutGrid, Pin, RefreshCw, Sparkles, Target, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Columns3, LayoutGrid, Pin, RefreshCw, Sparkles, Target, Trash2, X } from "lucide-react";
 import { CAREER_CATALOG, CAREER_DOMAIN_LABELS, getCareerTrackById } from "../data/careerCatalog.ts";
 import type { CareerTrack } from "../domain/types.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
@@ -15,6 +15,7 @@ export function ComparePaths() {
     comparisonLoading,
     comparisonError,
     generateComparison,
+    cancelAiRequest,
   } = useCareerOS();
 
   const shortlistedTracks = useMemo(
@@ -323,21 +324,33 @@ export function ComparePaths() {
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled={comparisonLoading || !profile.moduleProgress.discoverCompleted}
-            onClick={() => generateComparison(shortlistedTracks.map((t) => t.id))}
-            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-55 text-xs font-medium text-white whitespace-nowrap cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${comparisonLoading ? "animate-spin" : ""}`} />
-            <span>
-              {comparisonLoading
-                ? "Comparing..."
-                : profile.discoveryOutputs.comparisonAnalysis
-                  ? "Refresh AI Comparison"
-                  : "Compare with AI"}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={comparisonLoading || !profile.moduleProgress.discoverCompleted}
+              onClick={() => generateComparison(shortlistedTracks.map((t) => t.id))}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-55 text-xs font-medium text-white whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${comparisonLoading ? "animate-spin" : ""}`} />
+              <span>
+                {comparisonLoading
+                  ? "Comparing..."
+                  : profile.discoveryOutputs.comparisonAnalysis
+                    ? "Refresh AI Comparison"
+                    : "Compare with AI"}
+              </span>
+            </button>
+            {comparisonLoading && (
+              <button
+                type="button"
+                onClick={() => cancelAiRequest("compare")}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {!profile.moduleProgress.discoverCompleted && (
@@ -349,14 +362,36 @@ export function ComparePaths() {
         {comparisonError && (
           <div
             role="alert"
-            className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-4 flex items-center gap-3 text-xs text-rose-200"
+            className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-200"
           >
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{comparisonError}</span>
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{comparisonError}</span>
+            </div>
+            <button
+              type="button"
+              disabled={comparisonLoading}
+              onClick={() => generateComparison(shortlistedTracks.map((t) => t.id))}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-medium text-white cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
           </div>
         )}
 
-        {profile.discoveryOutputs.comparisonAnalysis && (
+        {comparisonLoading && (
+          <div className="rounded-lg border border-[#3B82F6]/35 bg-[#080E1A] p-5 space-y-3 animate-pulse">
+            <div className="flex items-center gap-2 text-xs text-slate-200">
+              <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin" />
+              <span>Synthesizing trade-offs across your shortlisted paths...</span>
+            </div>
+            <div className="h-4 w-3/4 bg-slate-800 rounded" />
+            <div className="h-20 w-full bg-slate-800/60 rounded-lg" />
+          </div>
+        )}
+
+        {!comparisonLoading && profile.discoveryOutputs.comparisonAnalysis && (
           <div className="space-y-4">
             <AiProvenanceBanner
               aiMeta={profile.discoveryOutputs.comparisonAnalysis.aiMeta}

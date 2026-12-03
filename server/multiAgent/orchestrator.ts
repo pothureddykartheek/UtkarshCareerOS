@@ -21,7 +21,11 @@ import { consolidateCareerReport } from "./consolidator.ts";
 
 export interface MultiAgentAssessmentOptions {
   overrides?: ProviderTestOverrides;
+  totalBudgetMs?: number;
+  signal?: AbortSignal;
 }
+
+const DEFAULT_ASSESSMENT_BUDGET_MS = 90_000;
 
 const EMPTY_ANALYST: ProfileAnalystResult = {
   profileSummary: "",
@@ -56,9 +60,25 @@ export async function executeMultiAgentAssessment(
   profile: StudentProfile,
   options?: MultiAgentAssessmentOptions
 ): Promise<MultiAgentExecutionRun> {
+  const assessmentStart = Date.now();
   const assessmentId = `run_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
   const startedAt = new Date().toISOString();
   const overrides = options?.overrides;
+  const totalBudgetMs =
+    options?.totalBudgetMs === undefined ? DEFAULT_ASSESSMENT_BUDGET_MS : options.totalBudgetMs;
+  const signal = options?.signal ?? overrides?.signal;
+
+  const getStageOverrides = (stageBudgetMs: number): ProviderTestOverrides => {
+    const remainingMs = Number.isFinite(totalBudgetMs)
+      ? Math.max(200, totalBudgetMs - (Date.now() - assessmentStart))
+      : stageBudgetMs;
+    const requestedStageBudget = overrides?.totalBudgetMs ?? stageBudgetMs;
+    return {
+      ...overrides,
+      signal,
+      totalBudgetMs: Math.min(requestedStageBudget, remainingMs),
+    };
+  };
 
   const run: MultiAgentExecutionRun = {
     assessmentId,
@@ -79,7 +99,7 @@ export async function executeMultiAgentAssessment(
   try {
     // Stage 1: Profile Analyst
     run.stages[1].status = "running";
-    const analystEnv = await runProfileAnalyst(assessmentId, profile, overrides);
+    const analystEnv = await runProfileAnalyst(assessmentId, profile, getStageOverrides(22_000));
     run.stages[1].agents["profile-analyst"] = analystEnv;
     run.stages[1].status = analystEnv.status === "failed" ? "failed" : "completed";
 
@@ -90,7 +110,7 @@ export async function executeMultiAgentAssessment(
       assessmentId,
       profile,
       analystContext,
-      overrides
+      getStageOverrides(22_000)
     );
     run.stages[2].agents["career-strategist"] = strategistEnv;
     run.stages[2].status = strategistEnv.status === "failed" ? "failed" : "completed";
@@ -102,7 +122,7 @@ export async function executeMultiAgentAssessment(
       assessmentId,
       profile,
       strategistContext,
-      overrides
+      getStageOverrides(22_000)
     );
     run.stages[3].agents["roadmap-architect"] = roadmapEnv;
     run.stages[3].status = roadmapEnv.status === "failed" ? "failed" : "completed";
@@ -110,10 +130,11 @@ export async function executeMultiAgentAssessment(
     // Stage 4: Parallel Execution (Skill Coach, Opportunity Scout, Professional Identity Coach)
     run.stages[4].status = "running";
     const roadmapContext = roadmapEnv.result ?? EMPTY_ROADMAP;
+    const stage4Overrides = getStageOverrides(24_000);
     const [skillsEnv, opportunitiesEnv, identityEnv] = await Promise.all([
-      runSkillCoach(assessmentId, profile, roadmapContext, overrides),
-      runOpportunityScout(assessmentId, profile, overrides),
-      runIdentityCoach(assessmentId, profile, strategistContext, overrides),
+      runSkillCoach(assessmentId, profile, roadmapContext, stage4Overrides),
+      runOpportunityScout(assessmentId, profile, stage4Overrides),
+      runIdentityCoach(assessmentId, profile, strategistContext, stage4Overrides),
     ]);
     run.stages[4].agents["skill-coach"] = skillsEnv;
     run.stages[4].agents["opportunity-scout"] = opportunitiesEnv;
@@ -135,7 +156,7 @@ export async function executeMultiAgentAssessment(
       strategistContext,
       roadmapContext,
       skillsContext,
-      overrides
+      getStageOverrides(22_000)
     );
     run.stages[5].agents["action-planner"] = plannerEnv;
     run.stages[5].status = plannerEnv.status === "failed" ? "failed" : "completed";

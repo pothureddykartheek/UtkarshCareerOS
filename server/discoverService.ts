@@ -71,6 +71,8 @@ export interface ProviderTestOverrides {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   timeoutMs?: number;
+  totalBudgetMs?: number;
+  signal?: AbortSignal;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
 }
@@ -264,14 +266,15 @@ function buildCareerAgentPrompt(
   ].join("\n");
 }
 
-function makePlaceholderMeta(): AiExecutionMetadata {
+function makeFallbackMeta(reason: string): AiExecutionMetadata {
   return {
-    source: "gemini-primary",
-    isAiGenerated: true,
+    source: "rule-based-fallback",
+    isAiGenerated: false,
     modelUsed: null,
     primaryModel: "",
     secondaryModel: null,
-    fallbackUsed: false,
+    fallbackUsed: true,
+    fallbackReason: reason,
     attempts: [],
   };
 }
@@ -315,8 +318,8 @@ export async function generateCareerComparison(
       "You are an objective technical career mentor comparing shortlisted career paths for a student. Return strict JSON and select resources ONLY by catalog ID.",
     responseSchema: COMPARE_RESPONSE_SCHEMA,
     validateAndParse: (raw) => parseAndValidateComparisonResponse(raw, careerIds, generatedAt),
-    buildRuleBasedFallback: () =>
-      buildRuleBasedComparison(profile, careerIds, generatedAt, makePlaceholderMeta()),
+    buildRuleBasedFallback: (reason) =>
+      buildRuleBasedComparison(profile, careerIds, generatedAt, makeFallbackMeta(reason)),
     ...overrides,
   });
 
@@ -378,8 +381,8 @@ export async function generateCareerRoadmap(
       "You are a pragmatic college career strategist. Build realistic phased roadmaps calibrated to weekly hours and cite resources ONLY by catalog ID.",
     responseSchema: ROADMAP_RESPONSE_SCHEMA,
     validateAndParse: (raw) => parseAndValidateRoadmapResponse(raw, careerId, generatedAt),
-    buildRuleBasedFallback: () =>
-      buildRuleBasedRoadmap(profile, careerId, generatedAt, makePlaceholderMeta()),
+    buildRuleBasedFallback: (reason) =>
+      buildRuleBasedRoadmap(profile, careerId, generatedAt, makeFallbackMeta(reason)),
     ...overrides,
   });
 
@@ -411,13 +414,13 @@ export async function generateLearningPlan(
     responseSchema: LEARNING_PLAN_RESPONSE_SCHEMA,
     validateAndParse: (raw) =>
       parseAndValidateLearningPlanResponse(raw, careerId, weeklyHours, generatedAt),
-    buildRuleBasedFallback: () =>
+    buildRuleBasedFallback: (reason) =>
       buildRuleBasedLearningPlan(
         profile,
         careerId,
         focusSkillIds,
         generatedAt,
-        makePlaceholderMeta()
+        makeFallbackMeta(reason)
       ),
     ...overrides,
   });
@@ -443,8 +446,8 @@ export async function generateCareerAgentReply(
       "You are CareerOS AI Career Agent. Give concrete, honest advice grounded strictly in the student's profile, canonical career tracks, and curated catalog IDs. Never invent URLs.",
     responseSchema: CAREER_AGENT_RESPONSE_SCHEMA,
     validateAndParse: (raw) => parseAndValidateCareerAgentResponse(raw, generatedAt),
-    buildRuleBasedFallback: () =>
-      buildRuleBasedCareerAgentResponse(profile, message, generatedAt, makePlaceholderMeta()),
+    buildRuleBasedFallback: (reason) =>
+      buildRuleBasedCareerAgentResponse(profile, message, generatedAt, makeFallbackMeta(reason)),
     ...overrides,
   });
 

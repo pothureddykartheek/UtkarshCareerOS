@@ -50,7 +50,12 @@ export function OpportunitiesView() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/opportunities")
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, 10_000);
+
+    fetch("/api/opportunities", { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json()) as { opportunities?: OpportunityRecord[] };
@@ -59,10 +64,16 @@ export function OpportunitiesView() {
         }
       })
       .catch(() => {
-        // Fallback to local validated OPPORTUNITIES_CATALOG when backend is unavailable
+        // Fallback to local validated OPPORTUNITIES_CATALOG when backend is unavailable or timed out
+      })
+      .finally(() => {
+        clearTimeout(timer);
       });
+
     return () => {
       active = false;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, []);
 

@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Sparkles,
   Target,
+  X,
   Zap,
 } from "lucide-react";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
@@ -41,6 +42,7 @@ export function CareerIntelligenceView() {
     multiAgentError,
     multiAgentAllFailed,
     runMultiAgentAssessment,
+    cancelAiRequest,
   } = useCareerOS();
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -149,6 +151,16 @@ export function CareerIntelligenceView() {
               <RefreshCw className={`w-4 h-4 ${multiAgentLoading ? "animate-spin" : ""}`} />
               <span>{multiAgentLoading ? "Running 7 Agents..." : "Run 7-Agent AI Assessment"}</span>
             </button>
+            {multiAgentLoading && (
+              <button
+                type="button"
+                onClick={() => cancelAiRequest("assessment")}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-700 bg-[#0B1221] hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveView("overview")}
@@ -635,7 +647,7 @@ export function CareerIntelligenceView() {
           )}
 
           {multiAgentLoading && (
-            <div className="rounded-xl border border-slate-800 bg-[#111B2E] p-8 space-y-3 text-center">
+            <div className="rounded-xl border border-slate-800 bg-[#111B2E] p-8 space-y-4 text-center">
               <RefreshCw className="w-6 h-6 text-emerald-400 animate-spin mx-auto" />
               <div className="text-sm font-semibold text-white">
                 Executing 7 Specialist AI Agents Across 6 Orchestration Stages...
@@ -643,6 +655,16 @@ export function CareerIntelligenceView() {
               <p className="text-xs text-slate-400">
                 Validating structured JSON outputs and upstream-to-downstream context.
               </p>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => cancelAiRequest("assessment")}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-700 bg-[#0B1221] hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel Assessment</span>
+                </button>
+              </div>
             </div>
           )}
 

@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -25,6 +26,14 @@ import type {
   SkillGapResponsePayload,
 } from "../domain/aiTypes.ts";
 import { CAREER_CATALOG, getCareerTrackById } from "../data/careerCatalog.ts";
+import {
+  AiInFlightRegistry,
+  AiRequestError,
+  executeAiFetchJson,
+  formatAiActionError,
+  isAiRequestCancelledError,
+  type AiActionKey,
+} from "../domain/aiRequestClient.ts";
 import type { ProfileRepository } from "../repositories/ProfileRepository.ts";
 import { LocalStorageProfileRepository } from "../repositories/LocalStorageProfileRepository.ts";
 
@@ -104,8 +113,10 @@ export interface CareerOSContextValue {
   generateLearningPlan: (careerId: string, focusSkillIds?: string[]) => Promise<void>;
   agentLoading: boolean;
   agentError: string | null;
-  sendAgentMessage: (message: string) => Promise<void>;
+  lastFailedAgentMessage: string | null;
+  sendAgentMessage: (message: string) => Promise<boolean>;
   clearAgentHistory: () => Promise<void>;
+  cancelAiRequest: (key: AiActionKey) => void;
   aiStatus: {
     ok: boolean;
     snapshot: AiProviderStatusSnapshot;
@@ -185,36 +196,9 @@ export interface MultiAgentAssessmentClientRun {
 
 const CareerOSContext = createContext<CareerOSContextValue | null>(null);
 
-async function parseJsonApiResponse<T>(res: Response, fallbackError: string): Promise<T> {
-  const rawText = await res.text();
-  if (!rawText.trim()) {
-    throw new Error(`${fallbackError} (empty response, HTTP ${res.status}).`);
-  }
-
-  try {
-    return JSON.parse(rawText) as T;
-  } catch {
-    const contentType = res.headers.get("content-type") ?? "";
-    const looksLikeHtml = /^\s*</.test(rawText) || contentType.includes("text/html");
-    if (looksLikeHtml) {
-      throw new Error(
-        `CareerOS API returned HTML instead of JSON (HTTP ${res.status}). Please retry in a moment or verify the backend server is handling /api routes.`
-      );
-    }
-    throw new Error(`${fallbackError} (invalid JSON response, HTTP ${res.status}).`);
-  }
-}
-
-function buildApiError(
-  payload: { error?: string; details?: string[] },
-  fallback: string
-): Error {
-  const detailSuffix =
-    Array.isArray(payload.details) && payload.details.length > 0
-      ? ` (${payload.details.join(" ")})`
-      : "";
-  return new Error((payload.error ?? fallback) + detailSuffix);
-}
+const AI_REQUEST_TIMEOUT_MS = 45_000;
+const MULTI_AGENT_TIMEOUT_MS = 110_000;
+const AI_STATUS_TIMEOUT_MS = 14_000;
 
 export interface CareerOSProviderProps {
   children: ReactNode;
@@ -261,6 +245,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
   const [agentLoading, setAgentLoading] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
+  const [lastFailedAgentMessage, setLastFailedAgentMessage] = useState<string | null>(null);
 
   const [aiStatus, setAiStatus] = useState<{
     ok: boolean;
@@ -275,6 +260,18 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const profileRef = useRef<StudentProfile>(profile);
+  profileRef.current = profile;
+
+  const inFlightRef = useRef<AiInFlightRegistry>(new AiInFlightRegistry());
+
+  useEffect(() => {
+    const registry = inFlightRef.current;
+    return () => {
+      registry.cancelAll();
+    };
+  }, []);
 
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     const saved = localStorage.getItem("utkarsh_careeros_theme");
@@ -334,23 +331,78 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     };
   }, [repo]);
 
+  const mergeAndSaveProfile = useCallback(
+    async (updater: (current: StudentProfile) => StudentProfile): Promise<StudentProfile> => {
+      const next = updater(profileRef.current);
+      const saved = await repo.save(next);
+      profileRef.current = saved;
+      setProfile(saved);
+      setHasSavedProfile(true);
+      return saved;
+    },
+    [repo]
+  );
+
+  const cancelAiRequest = useCallback((key: AiActionKey) => {
+    const cancelled = inFlightRef.current.cancel(key);
+    if (!cancelled) return;
+
+    if (key === "recommend") {
+      setRecommendationsLoading(false);
+      setRecommendationsError(null);
+    } else if (key === "compare") {
+      setComparisonLoading(false);
+      setComparisonError(null);
+    } else if (key === "skill-gaps") {
+      setSkillGapLoading(false);
+      setSkillGapError(null);
+    } else if (key === "roadmap") {
+      setRoadmapLoading(false);
+      setRoadmapError(null);
+    } else if (key === "learn-plan") {
+      setLearningPlanLoading(false);
+      setLearningPlanError(null);
+    } else if (key === "agent") {
+      setAgentLoading(false);
+      setAgentError(null);
+    } else if (key === "assessment") {
+      setMultiAgentLoading(false);
+      setMultiAgentError(null);
+    } else if (key === "ai-status") {
+      setAiStatusLoading(false);
+    }
+    setStatusMessage("AI request cancelled.");
+  }, []);
+
   const refreshAiStatus = useCallback(async (probe = false) => {
+    const req = inFlightRef.current.begin("ai-status");
+    if (!req.started) return;
+
     setAiStatusLoading(true);
     try {
       const url = probe ? "/api/ai/status?probe=true" : "/api/ai/status";
-      const res = await fetch(url);
-      if (!res.ok) return;
-      const payload = await parseJsonApiResponse<{
+      const payload = await executeAiFetchJson<{
         ok: boolean;
         snapshot: AiProviderStatusSnapshot;
-      }>(res, "Unable to inspect AI status");
-      if (payload && payload.snapshot) {
+      }>(url, {
+        method: "GET",
+        timeoutMs: AI_STATUS_TIMEOUT_MS,
+        signal: req.controller.signal,
+        fallbackError: "Unable to inspect AI status",
+        validatePayload: (raw) => {
+          const obj = raw as { snapshot?: unknown };
+          return obj && obj.snapshot ? null : "Invalid AI status response.";
+        },
+      });
+      if (inFlightRef.current.isCurrent("ai-status", req.requestId)) {
         setAiStatus({ ok: Boolean(payload.ok), snapshot: payload.snapshot });
       }
     } catch {
-      // Ignore silent background status check failures
+      // Ignore silent background status check failures or cancellation
     } finally {
-      setAiStatusLoading(false);
+      if (inFlightRef.current.finish("ai-status", req.requestId)) {
+        setAiStatusLoading(false);
+      }
     }
   }, []);
 
@@ -381,6 +433,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     async (nextProfile: StudentProfile) => {
       setErrorMessage(null);
       const saved = await repo.save(nextProfile);
+      profileRef.current = saved;
       setProfile(saved);
       setHasSavedProfile(true);
       if (saved.moduleProgress.discoverCompleted) {
@@ -393,39 +446,47 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
 
   const generateRecommendations = useCallback(
     async (overrideProfile?: StudentProfile) => {
-      const sourceProfile = overrideProfile ?? profile;
+      const req = inFlightRef.current.begin("recommend");
+      if (!req.started) return;
+
+      const sourceProfile = overrideProfile ?? profileRef.current;
       setRecommendationsLoading(true);
       setRecommendationsError(null);
 
       try {
-        const res = await fetch("/api/discover/recommend", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile: sourceProfile }),
+        const payload = await executeAiFetchJson<RecommendResponsePayload>(
+          "/api/discover/recommend",
+          {
+            method: "POST",
+            body: { profile: sourceProfile },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to generate career recommendations",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<RecommendResponsePayload> | null;
+              return obj && Array.isArray(obj.recommendations)
+                ? null
+                : "Career recommendations response was missing expected match data.";
+            },
+          }
+        );
+
+        if (!inFlightRef.current.isCurrent("recommend", req.requestId)) return;
+
+        await mergeAndSaveProfile((latest) => {
+          const base = overrideProfile ?? latest;
+          return {
+            ...base,
+            discoveryOutputs: {
+              ...base.discoveryOutputs,
+              recommendations: payload.recommendations,
+              recommendationMethodology: payload.methodologyNote,
+              recommendationAiMeta: payload.aiMeta,
+              profileDirtySinceLastRecommend: false,
+            },
+          };
         });
 
-        const payload = await parseJsonApiResponse<
-          Partial<RecommendResponsePayload> & { error?: string; details?: string[] }
-        >(res, "Unable to generate career recommendations");
-
-        if (!res.ok || !Array.isArray(payload.recommendations)) {
-          throw buildApiError(payload, "Unable to generate career recommendations.");
-        }
-
-        const nextProfile: StudentProfile = {
-          ...sourceProfile,
-          discoveryOutputs: {
-            ...sourceProfile.discoveryOutputs,
-            recommendations: payload.recommendations,
-            recommendationMethodology: payload.methodologyNote,
-            recommendationAiMeta: payload.aiMeta,
-            profileDirtySinceLastRecommend: false,
-          },
-        };
-
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
             ? "Career recommendations updated via deterministic rule-based fallback (Not AI-generated)."
@@ -433,63 +494,75 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         );
         void refreshAiStatus(false);
       } catch (err) {
-        setRecommendationsError(
-          err instanceof Error
-            ? err.message
-            : "Failed to generate recommendations. Please retry."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("recommend", req.requestId)) {
+          setRecommendationsError(
+            formatAiActionError(err, "Failed to generate recommendations. Please retry.")
+          );
+        }
       } finally {
-        setRecommendationsLoading(false);
+        if (inFlightRef.current.finish("recommend", req.requestId)) {
+          setRecommendationsLoading(false);
+        }
       }
     },
-    [profile, repo, refreshAiStatus]
+    [mergeAndSaveProfile, refreshAiStatus]
   );
 
   const generateComparison = useCallback(
     async (careerIds: string[]) => {
+      const req = inFlightRef.current.begin("compare");
+      if (!req.started) return;
+
+      const sourceProfile = profileRef.current;
       setComparisonLoading(true);
       setComparisonError(null);
 
       try {
-        const res = await fetch("/api/discover/compare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, careerIds }),
-        });
+        const payload = await executeAiFetchJson<CareerComparisonResponse>(
+          "/api/discover/compare",
+          {
+            method: "POST",
+            body: { profile: sourceProfile, careerIds },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to compare shortlisted careers",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<CareerComparisonResponse> | null;
+              return obj && obj.comparisonSummary && Array.isArray(obj.careerBreakdowns)
+                ? null
+                : "Career comparison response was missing required comparison fields.";
+            },
+          }
+        );
 
-        const payload = await parseJsonApiResponse<
-          Partial<CareerComparisonResponse> & { error?: string; details?: string[] }
-        >(res, "Unable to compare shortlisted careers");
+        if (!inFlightRef.current.isCurrent("compare", req.requestId)) return;
 
-        if (!res.ok || !payload.comparisonSummary || !Array.isArray(payload.careerBreakdowns)) {
-          throw buildApiError(payload, "Unable to compare shortlisted careers.");
-        }
-
-        const nextProfile: StudentProfile = {
-          ...profile,
+        await mergeAndSaveProfile((latest) => ({
+          ...latest,
           discoveryOutputs: {
-            ...profile.discoveryOutputs,
-            comparisonAnalysis: payload as CareerComparisonResponse,
+            ...latest.discoveryOutputs,
+            comparisonAnalysis: payload,
           },
-        };
+        }));
 
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
-            ? "Career comparison prepared using deterministic rule-based fallback."
+            ? "Career comparison prepared using deterministic rule-based fallback (Not AI-generated)."
             : "Career comparison updated."
         );
       } catch (err) {
-        setComparisonError(
-          err instanceof Error ? err.message : "Failed to compare career paths."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("compare", req.requestId)) {
+          setComparisonError(
+            formatAiActionError(err, "Failed to compare career paths. Please retry.")
+          );
+        }
       } finally {
-        setComparisonLoading(false);
+        if (inFlightRef.current.finish("compare", req.requestId)) {
+          setComparisonLoading(false);
+        }
       }
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const pinTargetCareer = useCallback(
@@ -497,19 +570,17 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const track = getCareerTrackById(careerId);
       if (!track) return;
 
-      const isAlreadyPinned = profile.careerState.targetCareerId === careerId;
+      const isAlreadyPinned = profileRef.current.careerState.targetCareerId === careerId;
       const nextTarget = isAlreadyPinned ? null : careerId;
-      const nextProfile: StudentProfile = {
-        ...profile,
+
+      await mergeAndSaveProfile((latest) => ({
+        ...latest,
         careerState: {
-          ...profile.careerState,
+          ...latest.careerState,
           targetCareerId: nextTarget,
         },
-      };
+      }));
 
-      const saved = await repo.save(nextProfile);
-      setProfile(saved);
-      setHasSavedProfile(true);
       if (nextTarget) {
         setSelectedSkillGapCareerId(nextTarget);
         setSelectedRoadmapCareerId(nextTarget);
@@ -521,7 +592,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
           : `Unpinned "${track.title}" as target career.`
       );
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const toggleShortlistCareer = useCallback(
@@ -529,7 +600,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const track = getCareerTrackById(careerId);
       if (!track) return;
 
-      const current = profile.careerState.shortlistedCareerIds;
+      const current = profileRef.current.careerState.shortlistedCareerIds;
       const already = current.includes(careerId);
       if (!already && current.length >= 3) {
         setErrorMessage("Shortlist is limited to 3 careers. Remove one from Compare or Explore first.");
@@ -540,17 +611,14 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         ? current.filter((id) => id !== careerId)
         : [...current, careerId];
 
-      const nextProfile: StudentProfile = {
-        ...profile,
+      await mergeAndSaveProfile((latest) => ({
+        ...latest,
         careerState: {
-          ...profile.careerState,
+          ...latest.careerState,
           shortlistedCareerIds: nextShortlist,
         },
-      };
+      }));
 
-      const saved = await repo.save(nextProfile);
-      setProfile(saved);
-      setHasSavedProfile(true);
       setErrorMessage(null);
       setStatusMessage(
         already
@@ -558,27 +626,27 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
           : `Added "${track.title}" to comparison shortlist (${nextShortlist.length}/3).`
       );
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const markCareerExplored = useCallback(
     async (careerId: string) => {
       if (!getCareerTrackById(careerId)) return;
-      if (profile.careerState.exploredCareerIds.includes(careerId)) return;
+      if (profileRef.current.careerState.exploredCareerIds.includes(careerId)) return;
 
-      const nextProfile: StudentProfile = {
-        ...profile,
-        careerState: {
-          ...profile.careerState,
-          exploredCareerIds: [...profile.careerState.exploredCareerIds, careerId],
-        },
-      };
-
-      const saved = await repo.save(nextProfile);
-      setProfile(saved);
-      setHasSavedProfile(true);
+      await mergeAndSaveProfile((latest) =>
+        latest.careerState.exploredCareerIds.includes(careerId)
+          ? latest
+          : {
+              ...latest,
+              careerState: {
+                ...latest.careerState,
+                exploredCareerIds: [...latest.careerState.exploredCareerIds, careerId],
+              },
+            }
+      );
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const openSkillGapsForCareer = useCallback((careerId: string) => {
@@ -594,58 +662,66 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const track = getCareerTrackById(careerId);
       if (!track) return;
 
+      const req = inFlightRef.current.begin("skill-gaps");
+      if (!req.started) return;
+
+      const sourceProfile = profileRef.current;
       setSelectedSkillGapCareerId(careerId);
       setSkillGapLoading(true);
       setSkillGapError(null);
 
       try {
-        const res = await fetch("/api/discover/skill-gaps", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, careerId }),
-        });
+        const payload = await executeAiFetchJson<SkillGapResponsePayload>(
+          "/api/discover/skill-gaps",
+          {
+            method: "POST",
+            body: { profile: sourceProfile, careerId },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to complete skill-gap diagnostics",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<SkillGapResponsePayload> | null;
+              return obj && obj.report && Array.isArray(obj.report.items)
+                ? null
+                : "Skill-gap diagnostic response was missing required report data.";
+            },
+          }
+        );
 
-        const payload = await parseJsonApiResponse<
-          Partial<SkillGapResponsePayload> & { error?: string; details?: string[] }
-        >(res, "Unable to complete skill-gap diagnostics");
+        if (!inFlightRef.current.isCurrent("skill-gaps", req.requestId)) return;
 
-        if (!res.ok || !payload.report) {
-          throw buildApiError(payload, "Unable to complete skill-gap diagnostics.");
-        }
-
-        const nextProfile: StudentProfile = {
-          ...profile,
+        await mergeAndSaveProfile((latest) => ({
+          ...latest,
           discoveryOutputs: {
-            ...profile.discoveryOutputs,
+            ...latest.discoveryOutputs,
             skillGapAnalyses: {
-              ...profile.discoveryOutputs.skillGapAnalyses,
+              ...latest.discoveryOutputs.skillGapAnalyses,
               [careerId]: {
                 ...payload.report,
                 aiMeta: payload.aiMeta ?? payload.report.aiMeta,
               },
             },
           },
-        };
+        }));
 
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
-            ? `Skill gap diagnostic for "${track.title}" prepared via rule-based fallback.`
+            ? `Skill gap diagnostic for "${track.title}" prepared via rule-based fallback (Not AI-generated).`
             : `Skill gap diagnostic updated for "${track.title}".`
         );
       } catch (err) {
-        setSkillGapError(
-          err instanceof Error
-            ? err.message
-            : "Failed to run skill-gap diagnostic. Please retry."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("skill-gaps", req.requestId)) {
+          setSkillGapError(
+            formatAiActionError(err, "Failed to run skill-gap diagnostic. Please retry.")
+          );
+        }
       } finally {
-        setSkillGapLoading(false);
+        if (inFlightRef.current.finish("skill-gaps", req.requestId)) {
+          setSkillGapLoading(false);
+        }
       }
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const generateRoadmap = useCallback(
@@ -653,53 +729,61 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const track = getCareerTrackById(careerId);
       if (!track) return;
 
+      const req = inFlightRef.current.begin("roadmap");
+      if (!req.started) return;
+
+      const sourceProfile = profileRef.current;
       setSelectedRoadmapCareerId(careerId);
       setRoadmapLoading(true);
       setRoadmapError(null);
 
       try {
-        const res = await fetch("/api/roadmap/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, careerId }),
-        });
+        const payload = await executeAiFetchJson<CareerRoadmapResponse>(
+          "/api/roadmap/generate",
+          {
+            method: "POST",
+            body: { profile: sourceProfile, careerId },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to generate career roadmap",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<CareerRoadmapResponse> | null;
+              return obj && obj.overview && Array.isArray(obj.phases)
+                ? null
+                : "Career roadmap response was missing required phases or overview.";
+            },
+          }
+        );
 
-        const payload = await parseJsonApiResponse<
-          Partial<CareerRoadmapResponse> & { error?: string; details?: string[] }
-        >(res, "Unable to generate career roadmap");
+        if (!inFlightRef.current.isCurrent("roadmap", req.requestId)) return;
 
-        if (!res.ok || !payload.overview || !Array.isArray(payload.phases)) {
-          throw buildApiError(payload, "Unable to generate career roadmap.");
-        }
-
-        const nextProfile: StudentProfile = {
-          ...profile,
+        await mergeAndSaveProfile((latest) => ({
+          ...latest,
           discoveryOutputs: {
-            ...profile.discoveryOutputs,
+            ...latest.discoveryOutputs,
             roadmaps: {
-              ...(profile.discoveryOutputs.roadmaps ?? {}),
-              [careerId]: payload as CareerRoadmapResponse,
+              ...(latest.discoveryOutputs.roadmaps ?? {}),
+              [careerId]: payload,
             },
           },
-        };
+        }));
 
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
-            ? `Roadmap for "${track.title}" built via rule-based fallback.`
+            ? `Roadmap for "${track.title}" built via rule-based fallback (Not AI-generated).`
             : `Personalized roadmap updated for "${track.title}".`
         );
       } catch (err) {
-        setRoadmapError(
-          err instanceof Error ? err.message : "Failed to generate roadmap."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("roadmap", req.requestId)) {
+          setRoadmapError(formatAiActionError(err, "Failed to generate roadmap. Please retry."));
+        }
       } finally {
-        setRoadmapLoading(false);
+        if (inFlightRef.current.finish("roadmap", req.requestId)) {
+          setRoadmapLoading(false);
+        }
       }
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const generateLearningPlan = useCallback(
@@ -707,64 +791,79 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       const track = getCareerTrackById(careerId);
       if (!track) return;
 
+      const req = inFlightRef.current.begin("learn-plan");
+      if (!req.started) return;
+
+      const sourceProfile = profileRef.current;
       setSelectedLearnCareerId(careerId);
       setLearningPlanLoading(true);
       setLearningPlanError(null);
 
       try {
-        const res = await fetch("/api/learn/plan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, careerId, focusSkillIds }),
-        });
+        const payload = await executeAiFetchJson<LearningPlanResponse>(
+          "/api/learn/plan",
+          {
+            method: "POST",
+            body: { profile: sourceProfile, careerId, focusSkillIds },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to generate learning plan",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<LearningPlanResponse> | null;
+              return obj && obj.planSummary && Array.isArray(obj.modules)
+                ? null
+                : "Learning plan response was missing required modules or summary.";
+            },
+          }
+        );
 
-        const payload = await parseJsonApiResponse<
-          Partial<LearningPlanResponse> & { error?: string; details?: string[] }
-        >(res, "Unable to generate learning plan");
+        if (!inFlightRef.current.isCurrent("learn-plan", req.requestId)) return;
 
-        if (!res.ok || !payload.planSummary || !Array.isArray(payload.modules)) {
-          throw buildApiError(payload, "Unable to generate learning plan.");
-        }
-
-        const nextProfile: StudentProfile = {
-          ...profile,
+        await mergeAndSaveProfile((latest) => ({
+          ...latest,
           discoveryOutputs: {
-            ...profile.discoveryOutputs,
+            ...latest.discoveryOutputs,
             learningPlans: {
-              ...(profile.discoveryOutputs.learningPlans ?? {}),
-              [careerId]: payload as LearningPlanResponse,
+              ...(latest.discoveryOutputs.learningPlans ?? {}),
+              [careerId]: payload,
             },
           },
-        };
+        }));
 
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
         setStatusMessage(
           payload.aiMeta?.isAiGenerated === false
-            ? `Learning plan for "${track.title}" built via rule-based fallback.`
+            ? `Learning plan for "${track.title}" built via rule-based fallback (Not AI-generated).`
             : `Personalized learning plan updated for "${track.title}".`
         );
       } catch (err) {
-        setLearningPlanError(
-          err instanceof Error ? err.message : "Failed to generate learning plan."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("learn-plan", req.requestId)) {
+          setLearningPlanError(
+            formatAiActionError(err, "Failed to generate learning plan. Please retry.")
+          );
+        }
       } finally {
-        setLearningPlanLoading(false);
+        if (inFlightRef.current.finish("learn-plan", req.requestId)) {
+          setLearningPlanLoading(false);
+        }
       }
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const sendAgentMessage = useCallback(
-    async (message: string) => {
+    async (message: string): Promise<boolean> => {
       const trimmed = message.trim();
-      if (trimmed.length < 3) return;
+      if (trimmed.length < 3) return false;
 
+      const req = inFlightRef.current.begin("agent");
+      if (!req.started) return false;
+
+      const sourceProfile = profileRef.current;
       setAgentLoading(true);
       setAgentError(null);
+      setLastFailedAgentMessage(null);
 
-      const priorHistory = profile.discoveryOutputs.agentHistory ?? [];
+      const priorHistory = sourceProfile.discoveryOutputs.agentHistory ?? [];
       const userTurn: CareerAgentTurn = {
         id: `turn_${Date.now()}_u`,
         role: "user",
@@ -773,100 +872,113 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       };
 
       try {
-        const res = await fetch("/api/agent/respond", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            profile,
-            message: trimmed,
-            history: priorHistory.slice(-6).map((t) => ({ role: t.role, content: t.content })),
-          }),
-        });
+        const payload = await executeAiFetchJson<CareerAgentResponse>(
+          "/api/agent/respond",
+          {
+            method: "POST",
+            body: {
+              profile: sourceProfile,
+              message: trimmed,
+              history: priorHistory.slice(-6).map((t) => ({ role: t.role, content: t.content })),
+            },
+            timeoutMs: AI_REQUEST_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to get AI Career Agent response",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<CareerAgentResponse> | null;
+              return obj && obj.directAnswer && Array.isArray(obj.actionSteps)
+                ? null
+                : "AI Career Agent response was missing required answer or action steps.";
+            },
+          }
+        );
 
-        const payload = await parseJsonApiResponse<
-          Partial<CareerAgentResponse> & { error?: string; details?: string[] }
-        >(res, "Unable to get AI Career Agent response");
-
-        if (!res.ok || !payload.directAnswer || !Array.isArray(payload.actionSteps)) {
-          throw buildApiError(payload, "Unable to get AI Career Agent response.");
-        }
+        if (!inFlightRef.current.isCurrent("agent", req.requestId)) return false;
 
         const assistantTurn: CareerAgentTurn = {
           id: `turn_${Date.now()}_a`,
           role: "assistant",
           content: payload.directAnswer,
           timestamp: new Date().toISOString(),
-          structuredResponse: payload as CareerAgentResponse,
+          structuredResponse: payload,
         };
 
-        const nextProfile: StudentProfile = {
-          ...profile,
+        await mergeAndSaveProfile((latest) => ({
+          ...latest,
           discoveryOutputs: {
-            ...profile.discoveryOutputs,
-            agentHistory: [...priorHistory, userTurn, assistantTurn].slice(-20),
+            ...latest.discoveryOutputs,
+            agentHistory: [
+              ...(latest.discoveryOutputs.agentHistory ?? []),
+              userTurn,
+              assistantTurn,
+            ].slice(-20),
           },
-        };
+        }));
 
-        const saved = await repo.save(nextProfile);
-        setProfile(saved);
-        setHasSavedProfile(true);
+        return true;
       } catch (err) {
-        setAgentError(
-          err instanceof Error ? err.message : "Failed to reach AI Career Agent."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("agent", req.requestId)) {
+          setLastFailedAgentMessage(trimmed);
+          setAgentError(
+            formatAiActionError(err, "Failed to reach AI Career Agent. Please retry.")
+          );
+        }
+        return false;
       } finally {
-        setAgentLoading(false);
+        if (inFlightRef.current.finish("agent", req.requestId)) {
+          setAgentLoading(false);
+        }
       }
     },
-    [profile, repo]
+    [mergeAndSaveProfile]
   );
 
   const clearAgentHistory = useCallback(async () => {
-    const nextProfile: StudentProfile = {
-      ...profile,
+    if (inFlightRef.current.isInFlight("agent")) return;
+    await mergeAndSaveProfile((latest) => ({
+      ...latest,
       discoveryOutputs: {
-        ...profile.discoveryOutputs,
+        ...latest.discoveryOutputs,
         agentHistory: [],
       },
-    };
-    const saved = await repo.save(nextProfile);
-    setProfile(saved);
-    setHasSavedProfile(true);
+    }));
     setAgentError(null);
-  }, [profile, repo]);
+    setLastFailedAgentMessage(null);
+  }, [mergeAndSaveProfile]);
 
   const runMultiAgentAssessment = useCallback(
     async (options?: { allowFallback?: boolean }) => {
+      const req = inFlightRef.current.begin("assessment");
+      if (!req.started) return;
+
+      const sourceProfile = profileRef.current;
       setMultiAgentLoading(true);
       setMultiAgentError(null);
       setMultiAgentAllFailed(false);
 
       try {
-        const res = await fetch("/api/assessment/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            profile,
-            allowFallback: Boolean(options?.allowFallback),
-          }),
-        });
-
-        const payload = await parseJsonApiResponse<
-          Partial<MultiAgentAssessmentClientRun> & {
-            errorCode?: string;
-            error?: string;
-            details?: string[];
+        const runData = await executeAiFetchJson<MultiAgentAssessmentClientRun>(
+          "/api/assessment/run",
+          {
+            method: "POST",
+            body: {
+              profile: sourceProfile,
+              allowFallback: Boolean(options?.allowFallback),
+            },
+            timeoutMs: MULTI_AGENT_TIMEOUT_MS,
+            signal: req.controller.signal,
+            fallbackError: "Unable to execute multi-agent AI assessment",
+            validatePayload: (raw) => {
+              const obj = raw as Partial<MultiAgentAssessmentClientRun> | null;
+              return obj && obj.assessmentId && obj.stages
+                ? null
+                : "Multi-agent assessment response was missing assessment stages.";
+            },
           }
-        >(res, "Unable to execute multi-agent AI assessment");
+        );
 
-        if (!res.ok || !payload.assessmentId) {
-          if (payload.errorCode === "ALL_AI_PROVIDERS_UNAVAILABLE") {
-            setMultiAgentAllFailed(true);
-          }
-          throw buildApiError(payload, "Unable to execute multi-agent AI assessment.");
-        }
+        if (!inFlightRef.current.isCurrent("assessment", req.requestId)) return;
 
-        const runData = payload as MultiAgentAssessmentClientRun;
         setMultiAgentRun(runData);
         const aiSummary = runData.aiSummary ?? runData.consolidatedReport?.aiSummary;
         if (aiSummary?.completionStatus === "full-ai") {
@@ -884,28 +996,47 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
         }
         void refreshAiStatus(false);
       } catch (err) {
-        setMultiAgentError(
-          err instanceof Error
-            ? err.message
-            : "Multi-agent AI assessment failed. Please retry."
-        );
+        if (!isAiRequestCancelledError(err) && inFlightRef.current.isCurrent("assessment", req.requestId)) {
+          if (err instanceof AiRequestError && err.code === "ALL_AI_PROVIDERS_UNAVAILABLE") {
+            setMultiAgentAllFailed(true);
+          }
+          setMultiAgentError(
+            formatAiActionError(err, "Multi-agent AI assessment failed. Please retry.")
+          );
+        }
       } finally {
-        setMultiAgentLoading(false);
+        if (inFlightRef.current.finish("assessment", req.requestId)) {
+          setMultiAgentLoading(false);
+        }
       }
     },
-    [profile, refreshAiStatus]
+    [refreshAiStatus]
   );
 
   const resetProfile = useCallback(async () => {
+    inFlightRef.current.cancelAll();
     setErrorMessage(null);
+    setRecommendationsLoading(false);
     setRecommendationsError(null);
+    setComparisonLoading(false);
     setComparisonError(null);
+    setSkillGapLoading(false);
     setSkillGapError(null);
+    setRoadmapLoading(false);
     setRoadmapError(null);
+    setLearningPlanLoading(false);
     setLearningPlanError(null);
+    setAgentLoading(false);
     setAgentError(null);
+    setLastFailedAgentMessage(null);
+    setMultiAgentLoading(false);
+    setMultiAgentError(null);
+    setMultiAgentAllFailed(false);
+    setMultiAgentRun(null);
     await repo.reset();
-    setProfile(createDefaultStudentProfile());
+    const fresh = createDefaultStudentProfile();
+    profileRef.current = fresh;
+    setProfile(fresh);
     setHasSavedProfile(false);
     setWizardOpen(false);
     setSelectedSkillGapCareerId(CAREER_CATALOG[0].id);
@@ -926,6 +1057,7 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
     async (rawJson: string) => {
       setErrorMessage(null);
       const imported = await repo.importJson(rawJson);
+      profileRef.current = imported;
       setProfile(imported);
       setHasSavedProfile(true);
       setWizardOpen(!imported.moduleProgress.discoverCompleted);
@@ -982,8 +1114,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       generateLearningPlan,
       agentLoading,
       agentError,
+      lastFailedAgentMessage,
       sendAgentMessage,
       clearAgentHistory,
+      cancelAiRequest,
       aiStatus,
       aiStatusLoading,
       refreshAiStatus,
@@ -1037,8 +1171,10 @@ export function CareerOSProvider({ children, repository }: CareerOSProviderProps
       generateLearningPlan,
       agentLoading,
       agentError,
+      lastFailedAgentMessage,
       sendAgentMessage,
       clearAgentHistory,
+      cancelAiRequest,
       aiStatus,
       aiStatusLoading,
       refreshAiStatus,

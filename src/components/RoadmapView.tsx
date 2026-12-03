@@ -1,4 +1,4 @@
-import { AlertTriangle, Map as MapIcon, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, Map as MapIcon, RefreshCw, Sparkles, X } from "lucide-react";
 import { CAREER_CATALOG, CAREER_DOMAIN_LABELS, getCareerTrackById } from "../data/careerCatalog.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
 import { AiProvenanceBanner, CuratedResourceList } from "./AiProvenanceBanner.tsx";
@@ -11,6 +11,7 @@ export function RoadmapView() {
     roadmapLoading,
     roadmapError,
     generateRoadmap,
+    cancelAiRequest,
     startOnboarding,
   } = useCareerOS();
 
@@ -74,7 +75,8 @@ export function RoadmapView() {
               id="roadmapCareerSelect"
               value={selectedTrack.id}
               onChange={(e) => setSelectedRoadmapCareerId(e.target.value)}
-              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+              disabled={roadmapLoading}
+              className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none disabled:opacity-60"
             >
               {CAREER_CATALOG.map((track) => (
                 <option key={track.id} value={track.id}>
@@ -85,21 +87,33 @@ export function RoadmapView() {
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => generateRoadmap(selectedTrack.id)}
-            disabled={roadmapLoading}
-            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white whitespace-nowrap cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${roadmapLoading ? "animate-spin" : ""}`} />
-            <span>
-              {roadmapLoading
-                ? "Building Roadmap..."
-                : cachedRoadmap
-                  ? "Refresh Roadmap"
-                  : "Generate Roadmap"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => generateRoadmap(selectedTrack.id)}
+              disabled={roadmapLoading}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${roadmapLoading ? "animate-spin" : ""}`} />
+              <span>
+                {roadmapLoading
+                  ? "Building Roadmap..."
+                  : cachedRoadmap
+                    ? "Refresh Roadmap"
+                    : "Generate Roadmap"}
+              </span>
+            </button>
+            {roadmapLoading && (
+              <button
+                type="button"
+                onClick={() => cancelAiRequest("roadmap")}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-sm font-medium text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -118,11 +132,42 @@ export function RoadmapView() {
           <button
             type="button"
             onClick={() => generateRoadmap(selectedTrack.id)}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white cursor-pointer"
+            disabled={roadmapLoading}
+            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Retry
+            <RefreshCw className={`w-3.5 h-3.5 ${roadmapLoading ? "animate-spin" : ""}`} />
+            <span>Retry</span>
           </button>
         </div>
+      )}
+
+      {roadmapLoading && (
+        <section aria-label="Building roadmap" className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-[#111B2E] p-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-sm text-slate-200">
+              <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin shrink-0" />
+              <span>Building phased roadmap for {selectedTrack.title}...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => cancelAiRequest("roadmap")}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel</span>
+            </button>
+          </div>
+          {[1, 2].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-xl border border-slate-800 bg-[#111B2E] p-6 space-y-3 animate-pulse"
+            >
+              <div className="h-5 w-48 bg-slate-800 rounded" />
+              <div className="h-4 w-full max-w-xl bg-slate-800/70 rounded" />
+              <div className="h-16 w-full bg-slate-800/50 rounded-lg" />
+            </div>
+          ))}
+        </section>
       )}
 
       {!roadmapLoading && !cachedRoadmap && !roadmapError && (
@@ -138,7 +183,8 @@ export function RoadmapView() {
           <button
             type="button"
             onClick={() => generateRoadmap(selectedTrack.id)}
-            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 text-sm font-medium text-white cursor-pointer"
+            disabled={roadmapLoading}
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white cursor-pointer"
           >
             <span>Generate Roadmap</span>
           </button>

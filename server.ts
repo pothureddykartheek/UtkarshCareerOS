@@ -47,7 +47,40 @@ const isDevMode =
   process.env.CAREEROS_MODE === "development" ||
   (process.env.NODE_ENV !== "production" && !fs.existsSync(distIndexPath));
 
+function createRequestAbortSignal(res: Response): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new Error("Client closed HTTP connection."));
+    }
+  };
+  res.on("close", onClose);
+  return {
+    signal: controller.signal,
+    cleanup: () => res.off("close", onClose),
+  };
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const obj = err as { code?: unknown; name?: unknown };
+  return obj.code === "ABORTED" || obj.name === "AbortError";
+}
+
 function sendApiError(res: Response, routeLabel: string, err: unknown, fallbackMsg: string): void {
+  if (res.headersSent || res.writableEnded) {
+    return;
+  }
+  if (isAbortError(err)) {
+    res.status(499).json({
+      errorCode: "REQUEST_CANCELLED",
+      error: "Request was cancelled before completion.",
+    });
+    return;
+  }
   if (err instanceof DiscoverValidationError) {
     res.status(400).json({
       errorCode: "VALIDATION_ERROR",
@@ -150,10 +183,28 @@ async function createServer() {
         lastExecution: getLastAiExecutionSnapshot(),
       };
       const shouldProbe = req.query.probe === "true" || req.query.probe === "1";
-      const liveCheck = shouldProbe ? await verifyAllConfiguredGeminiModels() : undefined;
+      let liveCheck: Awaited<ReturnType<typeof verifyAllConfiguredGeminiModels>> | undefined;
+      if (shouldProbe) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          liveCheck = await Promise.race([
+            verifyAllConfiguredGeminiModels(),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () => reject(new DiscoverUpstreamError(504, "TIMEOUT", "AI provider probe timed out.")),
+                10_000
+              );
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
 
       res.status(200).json({
-        ok: shouldProbe ? Boolean(liveCheck?.ok) || snapshot.groqConfigured || snapshot.openrouterConfigured : snapshot.configuredProvidersCount > 0,
+        ok: shouldProbe
+          ? Boolean(liveCheck?.ok) || snapshot.groqConfigured || snapshot.openrouterConfigured
+          : snapshot.configuredProvidersCount > 0,
         snapshot,
         ...(liveCheck ? { liveCheck } : {}),
         timestamp: new Date().toISOString(),
@@ -217,70 +268,105 @@ async function createServer() {
   });
 
   app.post("/api/discover/recommend", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const validatedProfile = validateRecommendProfileInput(req.body);
-      const result = await generateCareerRecommendations(validatedProfile);
-      res.status(200).json(result);
+      const result = await generateCareerRecommendations(validatedProfile, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/discover/recommend", err, "Unexpected server error while generating recommendations.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/discover/compare", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const { profile, careerIds } = validateCompareRequest(req.body);
-      const result = await generateCareerComparison(profile, careerIds);
-      res.status(200).json(result);
+      const result = await generateCareerComparison(profile, careerIds, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/discover/compare", err, "Unexpected server error while comparing career paths.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/discover/skill-gaps", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const { profile, careerId } = validateSkillGapRequest(req.body);
-      const result = await generateSkillGapReport(profile, careerId);
-      res.status(200).json(result);
+      const result = await generateSkillGapReport(profile, careerId, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/discover/skill-gaps", err, "Unexpected server error while running skill-gap diagnostics.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/roadmap/generate", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const { profile, careerId } = validateRoadmapRequest(req.body);
-      const result = await generateCareerRoadmap(profile, careerId);
-      res.status(200).json(result);
+      const result = await generateCareerRoadmap(profile, careerId, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/roadmap/generate", err, "Unexpected server error while generating career roadmap.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/learn/plan", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const { profile, careerId, focusSkillIds } = validateLearningPlanRequest(req.body);
-      const result = await generateLearningPlan(profile, careerId, focusSkillIds);
-      res.status(200).json(result);
+      const result = await generateLearningPlan(profile, careerId, focusSkillIds, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/learn/plan", err, "Unexpected server error while generating learning plan.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/agent/respond", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const { profile, message, history } = validateAgentRequest(req.body);
-      const result = await generateCareerAgentReply(profile, message, history);
-      res.status(200).json(result);
+      const result = await generateCareerAgentReply(profile, message, history, { signal });
+      if (!signal.aborted && !res.headersSent) {
+        res.status(200).json(result);
+      }
     } catch (err) {
       sendApiError(res, "/api/agent/respond", err, "Unexpected server error while querying AI Career Agent.");
+    } finally {
+      cleanup();
     }
   });
 
   app.post("/api/assessment/run", async (req: Request, res: Response) => {
+    const { signal, cleanup } = createRequestAbortSignal(res);
     try {
       const validatedProfile = validateRecommendProfileInput(req.body);
       const allowFallback = isPlainObject(req.body) && req.body.allowFallback === true;
-      const runResult = await executeMultiAgentAssessment(validatedProfile);
+      const runResult = await executeMultiAgentAssessment(validatedProfile, { signal });
+
+      if (signal.aborted || res.headersSent) {
+        return;
+      }
 
       if (
         !allowFallback &&
@@ -299,6 +385,8 @@ async function createServer() {
       res.status(200).json(runResult);
     } catch (err) {
       sendApiError(res, "/api/assessment/run", err, "Unexpected server error while executing multi-agent assessment.");
+    } finally {
+      cleanup();
     }
   });
 
@@ -392,9 +480,10 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     console.log(`CareerOS server listening on http://${HOST}:${PORT} (${isDevMode ? "dev" : "prod"})`);
   });
+  httpServer.requestTimeout = 130_000;
 }
 
 createServer().catch((err) => {

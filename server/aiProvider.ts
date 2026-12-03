@@ -32,6 +32,7 @@ export interface OpenAiCompatibleClientLike {
     prompt: string;
     headers?: Record<string, string>;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<string>;
 }
 
@@ -55,6 +56,8 @@ export interface StructuredAiProviderOptions<T> {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   timeoutMs?: number;
+  totalBudgetMs?: number;
+  signal?: AbortSignal;
   sleepFn?: (ms: number) => Promise<void>;
   randomFn?: () => number;
   logger?: (level: "info" | "warn" | "error", message: string) => void;
@@ -77,7 +80,8 @@ export interface ClassifiedAiError {
 const DEFAULT_BASE_BACKOFF_MS = 450;
 const DEFAULT_MAX_BACKOFF_MS = 4500;
 const DEFAULT_MAX_ATTEMPTS_PER_MODEL = 2;
-const DEFAULT_PROVIDER_TIMEOUT_MS = 15_000;
+const DEFAULT_PROVIDER_TIMEOUT_MS = 20_000;
+const DEFAULT_TOTAL_BUDGET_MS = 38_000;
 
 let lastExecutionSnapshot: {
   featureName: string;
@@ -113,26 +117,83 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function makeAbortError(message = "ABORTED: AI provider request cancelled."): Error {
+  return Object.assign(new Error(message), {
+    name: "AbortError",
+    code: "ABORTED",
+    statusCode: 499,
+  });
+}
+
 async function runWithTimeout<R>(
   promise: Promise<R>,
   timeoutMs: number,
-  label: string
+  label: string,
+  signal?: AbortSignal
 ): Promise<R> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return promise;
+  if (signal?.aborted) {
+    throw makeAbortError(`ABORTED: ${label} cancelled by caller.`);
   }
+
+  const racers: Promise<R>[] = [promise];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
+  let onAbort: (() => void) | undefined;
+
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    racers.push(
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           reject(new Error(`TIMEOUT: ${label} exceeded ${timeoutMs}ms.`));
         }, timeoutMs);
-      }),
-    ]);
+      })
+    );
+  }
+
+  if (signal) {
+    racers.push(
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(makeAbortError(`ABORTED: ${label} cancelled by caller.`));
+        signal.addEventListener("abort", onAbort, { once: true });
+      })
+    );
+  }
+
+  try {
+    return await Promise.race(racers);
   } finally {
     if (timer) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+async function sleepWithSignal(
+  ms: number,
+  sleepFn: (waitMs: number) => Promise<void>,
+  signal?: AbortSignal
+): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) {
+    throw makeAbortError("ABORTED: AI backoff interrupted by caller.");
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      sleepFn(ms),
+      ...(signal
+        ? [
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => reject(makeAbortError("ABORTED: AI backoff interrupted by caller."));
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ]
+        : []),
+    ]);
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }
 
@@ -385,9 +446,21 @@ export async function defaultOpenAiCompatibleChatCompletion(params: {
   prompt: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<string> {
+  if (params.signal?.aborted) {
+    throw makeAbortError(`ABORTED: Request to ${params.model} cancelled.`);
+  }
+
   const controller = new AbortController();
   const timeoutMs = params.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  const onExternalAbort = () => {
+    controller.abort(makeAbortError(`ABORTED: Request to ${params.model} cancelled.`));
+  };
+  if (params.signal) {
+    params.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
   const timer = setTimeout(() => {
     controller.abort(new Error(`TIMEOUT: Request to ${params.model} exceeded ${timeoutMs}ms.`));
   }, timeoutMs);
@@ -430,6 +503,9 @@ export async function defaultOpenAiCompatibleChatCompletion(params: {
     return content.trim();
   } finally {
     clearTimeout(timer);
+    if (params.signal) {
+      params.signal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -454,6 +530,9 @@ export async function executeStructuredGeminiWithFallback<T>(
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+  const totalBudgetMs =
+    options.totalBudgetMs === undefined ? DEFAULT_TOTAL_BUDGET_MS : options.totalBudgetMs;
+  const signal = options.signal;
 
   const log =
     options.logger ??
@@ -465,6 +544,20 @@ export async function executeStructuredGeminiWithFallback<T>(
 
   const attempts: AiExecutionAttempt[] = [];
   let lastErrorCode: string | undefined;
+  let budgetExceeded = false;
+
+  const getRemainingBudgetMs = () => {
+    if (!Number.isFinite(totalBudgetMs)) return Infinity;
+    return totalBudgetMs - (Date.now() - overallStart);
+  };
+
+  const assertNotAborted = () => {
+    if (signal?.aborted) {
+      throw makeAbortError(`ABORTED: [${options.featureName}] execution cancelled by caller.`);
+    }
+  };
+
+  assertNotAborted();
 
   // 1. Gemini Primary & Secondary
   const geminiKeyAvailable =
@@ -487,11 +580,36 @@ export async function executeStructuredGeminiWithFallback<T>(
       let lastGeminiClassified: ClassifiedAiError | null = null;
 
       for (const candidate of modelChain) {
+        assertNotAborted();
+        if (getRemainingBudgetMs() <= 250) {
+          budgetExceeded = true;
+          lastErrorCode = "BUDGET_EXCEEDED";
+          break;
+        }
+
         let retriedCount = 0;
         let modelError: ClassifiedAiError | null = null;
         const modelStart = Date.now();
 
         for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
+          assertNotAborted();
+          const remainingMs = getRemainingBudgetMs();
+          if (remainingMs <= 250) {
+            budgetExceeded = true;
+            lastErrorCode = "BUDGET_EXCEEDED";
+            modelError = {
+              code: "TIMEOUT",
+              httpStatus: 504,
+              retryable: false,
+              permanentAccountOrRequestError: false,
+              retryAfterMs: null,
+              publicReason: `Execution budget (${totalBudgetMs}ms) exceeded before calling ${candidate.model}.`,
+            };
+            break;
+          }
+
+          const effectiveTimeoutMs = Math.min(timeoutMs, Math.max(250, remainingMs));
+
           try {
             const config: Record<string, unknown> = {
               systemInstruction: options.systemInstruction,
@@ -508,8 +626,9 @@ export async function executeStructuredGeminiWithFallback<T>(
                 contents: options.prompt,
                 config,
               }),
-              timeoutMs,
-              `Gemini:${candidate.model}`
+              effectiveTimeoutMs,
+              `Gemini:${candidate.model}`,
+              signal
             );
 
             const rawText = (response.text ?? "").trim();
@@ -546,6 +665,7 @@ export async function executeStructuredGeminiWithFallback<T>(
             recordLastExecution(options.featureName, aiMeta);
             return { data: parsed, aiMeta };
           } catch (err) {
+            assertNotAborted();
             const classified = classifyAiError(err, "Gemini");
             modelError = classified;
             lastGeminiClassified = classified;
@@ -556,17 +676,25 @@ export async function executeStructuredGeminiWithFallback<T>(
               `[${options.featureName}] target=${candidate.target} model=${candidate.model} attempt=${attempt}/${maxAttemptsPerModel} code=${classified.code} retryable=${classified.retryable} reason="${classified.publicReason}"`
             );
 
-            if (classified.retryable && attempt < maxAttemptsPerModel) {
+            const postRemainingMs = getRemainingBudgetMs();
+            if (postRemainingMs <= 250) {
+              budgetExceeded = true;
+              lastErrorCode = "BUDGET_EXCEEDED";
+              break;
+            }
+
+            if (classified.retryable && attempt < maxAttemptsPerModel && postRemainingMs > 800) {
               retriedCount += 1;
-              const waitMs = computeRetryDelayMs(
+              const rawWaitMs = computeRetryDelayMs(
                 attempt,
                 classified.retryAfterMs,
                 baseBackoffMs,
                 maxBackoffMs,
                 randomFn
               );
+              const waitMs = Math.min(rawWaitMs, Math.max(0, postRemainingMs - 500));
               if (waitMs > 0) {
-                await sleepFn(waitMs);
+                await sleepWithSignal(waitMs, sleepFn, signal);
               }
               continue;
             }
@@ -584,7 +712,7 @@ export async function executeStructuredGeminiWithFallback<T>(
           retriedCount,
         });
 
-        if (modelError?.permanentAccountOrRequestError) {
+        if (modelError?.permanentAccountOrRequestError || budgetExceeded) {
           break;
         }
       }
@@ -602,94 +730,120 @@ export async function executeStructuredGeminiWithFallback<T>(
   const groqKeyAvailable =
     options.groqApiKeyAvailable !== undefined ? options.groqApiKeyAvailable : hasGroqApiKey();
 
-  if (groqKeyAvailable) {
-    const groqApiKey = process.env.GROQ_API_KEY?.trim() ?? "";
-    const openAiClient = options.openAiClient ?? {
-      chatCompletion: defaultOpenAiCompatibleChatCompletion,
-    };
+  if (groqKeyAvailable && !budgetExceeded) {
+    assertNotAborted();
+    if (getRemainingBudgetMs() <= 250) {
+      budgetExceeded = true;
+      lastErrorCode = "BUDGET_EXCEEDED";
+    } else {
+      const groqApiKey = process.env.GROQ_API_KEY?.trim() ?? "";
+      const openAiClient = options.openAiClient ?? {
+        chatCompletion: defaultOpenAiCompatibleChatCompletion,
+      };
 
-    let retriedCount = 0;
-    let groqError: ClassifiedAiError | null = null;
-    const groqStart = Date.now();
+      let retriedCount = 0;
+      let groqError: ClassifiedAiError | null = null;
+      const groqStart = Date.now();
 
-    for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
-      try {
-        const rawText = await runWithTimeout(
-          openAiClient.chatCompletion({
-            url: "https://api.groq.com/openai/v1/chat/completions",
-            apiKey: groqApiKey,
-            model: groqModel,
-            systemInstruction: openAiSystemInstruction,
-            prompt: options.prompt,
-            timeoutMs,
-          }),
-          timeoutMs,
-          `Groq:${groqModel}`
-        );
-
-        const parsed = options.validateAndParse(rawText);
-
-        attempts.push({
-          target: "groq",
-          model: groqModel,
-          succeeded: true,
-          durationMs: Date.now() - groqStart,
-          retriedCount,
-        });
-
-        const aiMeta: AiExecutionMetadata = {
-          source: "groq",
-          isAiGenerated: true,
-          modelUsed: groqModel,
-          primaryModel,
-          secondaryModel,
-          groqModel,
-          openrouterModel,
-          fallbackUsed: true,
-          fallbackReason: "Gemini models unavailable; fulfilled by Groq secondary provider.",
-          durationMs: Date.now() - overallStart,
-          attempts,
-        };
-
-        recordLastExecution(options.featureName, aiMeta);
-        return { data: parsed, aiMeta };
-      } catch (err) {
-        const classified = classifyAiError(err, "Groq");
-        groqError = classified;
-        lastErrorCode = classified.code;
-
-        log(
-          "info",
-          `[${options.featureName}] target=groq model=${groqModel} attempt=${attempt}/${maxAttemptsPerModel} code=${classified.code} retryable=${classified.retryable} reason="${classified.publicReason}"`
-        );
-
-        if (classified.retryable && attempt < maxAttemptsPerModel) {
-          retriedCount += 1;
-          const waitMs = computeRetryDelayMs(
-            attempt,
-            classified.retryAfterMs,
-            baseBackoffMs,
-            maxBackoffMs,
-            randomFn
-          );
-          if (waitMs > 0) {
-            await sleepFn(waitMs);
-          }
-          continue;
+      for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
+        assertNotAborted();
+        const remainingMs = getRemainingBudgetMs();
+        if (remainingMs <= 250) {
+          budgetExceeded = true;
+          lastErrorCode = "BUDGET_EXCEEDED";
+          break;
         }
-        break;
-      }
-    }
+        const effectiveTimeoutMs = Math.min(timeoutMs, Math.max(250, remainingMs));
 
-    attempts.push({
-      target: "groq",
-      model: groqModel,
-      succeeded: false,
-      errorCode: groqError?.code ?? "GROQ_REQUEST_FAILED",
-      httpStatus: groqError?.httpStatus,
-      durationMs: Date.now() - groqStart,
-      retriedCount,
-    });
+        try {
+          const rawText = await runWithTimeout(
+            openAiClient.chatCompletion({
+              url: "https://api.groq.com/openai/v1/chat/completions",
+              apiKey: groqApiKey,
+              model: groqModel,
+              systemInstruction: openAiSystemInstruction,
+              prompt: options.prompt,
+              timeoutMs: effectiveTimeoutMs,
+              signal,
+            }),
+            effectiveTimeoutMs,
+            `Groq:${groqModel}`,
+            signal
+          );
+
+          const parsed = options.validateAndParse(rawText);
+
+          attempts.push({
+            target: "groq",
+            model: groqModel,
+            succeeded: true,
+            durationMs: Date.now() - groqStart,
+            retriedCount,
+          });
+
+          const aiMeta: AiExecutionMetadata = {
+            source: "groq",
+            isAiGenerated: true,
+            modelUsed: groqModel,
+            primaryModel,
+            secondaryModel,
+            groqModel,
+            openrouterModel,
+            fallbackUsed: true,
+            fallbackReason: "Gemini models unavailable; fulfilled by Groq secondary provider.",
+            durationMs: Date.now() - overallStart,
+            attempts,
+          };
+
+          recordLastExecution(options.featureName, aiMeta);
+          return { data: parsed, aiMeta };
+        } catch (err) {
+          assertNotAborted();
+          const classified = classifyAiError(err, "Groq");
+          groqError = classified;
+          lastErrorCode = classified.code;
+
+          log(
+            "info",
+            `[${options.featureName}] target=groq model=${groqModel} attempt=${attempt}/${maxAttemptsPerModel} code=${classified.code} retryable=${classified.retryable} reason="${classified.publicReason}"`
+          );
+
+          const postRemainingMs = getRemainingBudgetMs();
+          if (postRemainingMs <= 250) {
+            budgetExceeded = true;
+            lastErrorCode = "BUDGET_EXCEEDED";
+            break;
+          }
+
+          if (classified.retryable && attempt < maxAttemptsPerModel && postRemainingMs > 800) {
+            retriedCount += 1;
+            const rawWaitMs = computeRetryDelayMs(
+              attempt,
+              classified.retryAfterMs,
+              baseBackoffMs,
+              maxBackoffMs,
+              randomFn
+            );
+            const waitMs = Math.min(rawWaitMs, Math.max(0, postRemainingMs - 500));
+            if (waitMs > 0) {
+              await sleepWithSignal(waitMs, sleepFn, signal);
+            }
+            continue;
+          }
+          break;
+        }
+      }
+
+      attempts.push({
+        target: "groq",
+        model: groqModel,
+        succeeded: false,
+        errorCode: groqError?.code ?? "GROQ_REQUEST_FAILED",
+        httpStatus: groqError?.httpStatus,
+        durationMs: Date.now() - groqStart,
+        retriedCount,
+      });
+    }
   }
 
   // 3. OpenRouter
@@ -698,104 +852,131 @@ export async function executeStructuredGeminiWithFallback<T>(
       ? options.openrouterApiKeyAvailable
       : hasOpenRouterApiKey();
 
-  if (openrouterKeyAvailable) {
-    const openrouterApiKey = process.env.OPENROUTER_API_KEY?.trim() ?? "";
-    const openAiClient = options.openAiClient ?? {
-      chatCompletion: defaultOpenAiCompatibleChatCompletion,
-    };
+  if (openrouterKeyAvailable && !budgetExceeded) {
+    assertNotAborted();
+    if (getRemainingBudgetMs() <= 250) {
+      budgetExceeded = true;
+      lastErrorCode = "BUDGET_EXCEEDED";
+    } else {
+      const openrouterApiKey = process.env.OPENROUTER_API_KEY?.trim() ?? "";
+      const openAiClient = options.openAiClient ?? {
+        chatCompletion: defaultOpenAiCompatibleChatCompletion,
+      };
 
-    const appUrl = process.env.APP_URL?.trim() || "https://careeros.app";
-    let retriedCount = 0;
-    let openrouterError: ClassifiedAiError | null = null;
-    const orStart = Date.now();
+      const appUrl = process.env.APP_URL?.trim() || "https://careeros.app";
+      let retriedCount = 0;
+      let openrouterError: ClassifiedAiError | null = null;
+      const orStart = Date.now();
 
-    for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
-      try {
-        const rawText = await runWithTimeout(
-          openAiClient.chatCompletion({
-            url: "https://openrouter.ai/api/v1/chat/completions",
-            apiKey: openrouterApiKey,
-            model: openrouterModel,
-            systemInstruction: openAiSystemInstruction,
-            prompt: options.prompt,
-            headers: {
-              "HTTP-Referer": appUrl,
-              "X-Title": "Utkarsh CareerOS",
-            },
-            timeoutMs,
-          }),
-          timeoutMs,
-          `OpenRouter:${openrouterModel}`
-        );
-
-        const parsed = options.validateAndParse(rawText);
-
-        attempts.push({
-          target: "openrouter",
-          model: openrouterModel,
-          succeeded: true,
-          durationMs: Date.now() - orStart,
-          retriedCount,
-        });
-
-        const aiMeta: AiExecutionMetadata = {
-          source: "openrouter",
-          isAiGenerated: true,
-          modelUsed: openrouterModel,
-          primaryModel,
-          secondaryModel,
-          groqModel,
-          openrouterModel,
-          fallbackUsed: true,
-          fallbackReason: "Gemini and Groq unavailable; fulfilled by OpenRouter tertiary provider.",
-          durationMs: Date.now() - overallStart,
-          attempts,
-        };
-
-        recordLastExecution(options.featureName, aiMeta);
-        return { data: parsed, aiMeta };
-      } catch (err) {
-        const classified = classifyAiError(err, "OpenRouter");
-        openrouterError = classified;
-        lastErrorCode = classified.code;
-
-        log(
-          "info",
-          `[${options.featureName}] target=openrouter model=${openrouterModel} attempt=${attempt}/${maxAttemptsPerModel} code=${classified.code} retryable=${classified.retryable} reason="${classified.publicReason}"`
-        );
-
-        if (classified.retryable && attempt < maxAttemptsPerModel) {
-          retriedCount += 1;
-          const waitMs = computeRetryDelayMs(
-            attempt,
-            classified.retryAfterMs,
-            baseBackoffMs,
-            maxBackoffMs,
-            randomFn
-          );
-          if (waitMs > 0) {
-            await sleepFn(waitMs);
-          }
-          continue;
+      for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
+        assertNotAborted();
+        const remainingMs = getRemainingBudgetMs();
+        if (remainingMs <= 250) {
+          budgetExceeded = true;
+          lastErrorCode = "BUDGET_EXCEEDED";
+          break;
         }
-        break;
-      }
-    }
+        const effectiveTimeoutMs = Math.min(timeoutMs, Math.max(250, remainingMs));
 
-    attempts.push({
-      target: "openrouter",
-      model: openrouterModel,
-      succeeded: false,
-      errorCode: openrouterError?.code ?? "OPENROUTER_REQUEST_FAILED",
-      httpStatus: openrouterError?.httpStatus,
-      durationMs: Date.now() - orStart,
-      retriedCount,
-    });
+        try {
+          const rawText = await runWithTimeout(
+            openAiClient.chatCompletion({
+              url: "https://openrouter.ai/api/v1/chat/completions",
+              apiKey: openrouterApiKey,
+              model: openrouterModel,
+              systemInstruction: openAiSystemInstruction,
+              prompt: options.prompt,
+              headers: {
+                "HTTP-Referer": appUrl,
+                "X-Title": "Utkarsh CareerOS",
+              },
+              timeoutMs: effectiveTimeoutMs,
+              signal,
+            }),
+            effectiveTimeoutMs,
+            `OpenRouter:${openrouterModel}`,
+            signal
+          );
+
+          const parsed = options.validateAndParse(rawText);
+
+          attempts.push({
+            target: "openrouter",
+            model: openrouterModel,
+            succeeded: true,
+            durationMs: Date.now() - orStart,
+            retriedCount,
+          });
+
+          const aiMeta: AiExecutionMetadata = {
+            source: "openrouter",
+            isAiGenerated: true,
+            modelUsed: openrouterModel,
+            primaryModel,
+            secondaryModel,
+            groqModel,
+            openrouterModel,
+            fallbackUsed: true,
+            fallbackReason: "Gemini and Groq unavailable; fulfilled by OpenRouter tertiary provider.",
+            durationMs: Date.now() - overallStart,
+            attempts,
+          };
+
+          recordLastExecution(options.featureName, aiMeta);
+          return { data: parsed, aiMeta };
+        } catch (err) {
+          assertNotAborted();
+          const classified = classifyAiError(err, "OpenRouter");
+          openrouterError = classified;
+          lastErrorCode = classified.code;
+
+          log(
+            "info",
+            `[${options.featureName}] target=openrouter model=${openrouterModel} attempt=${attempt}/${maxAttemptsPerModel} code=${classified.code} retryable=${classified.retryable} reason="${classified.publicReason}"`
+          );
+
+          const postRemainingMs = getRemainingBudgetMs();
+          if (postRemainingMs <= 250) {
+            budgetExceeded = true;
+            lastErrorCode = "BUDGET_EXCEEDED";
+            break;
+          }
+
+          if (classified.retryable && attempt < maxAttemptsPerModel && postRemainingMs > 800) {
+            retriedCount += 1;
+            const rawWaitMs = computeRetryDelayMs(
+              attempt,
+              classified.retryAfterMs,
+              baseBackoffMs,
+              maxBackoffMs,
+              randomFn
+            );
+            const waitMs = Math.min(rawWaitMs, Math.max(0, postRemainingMs - 500));
+            if (waitMs > 0) {
+              await sleepWithSignal(waitMs, sleepFn, signal);
+            }
+            continue;
+          }
+          break;
+        }
+      }
+
+      attempts.push({
+        target: "openrouter",
+        model: openrouterModel,
+        succeeded: false,
+        errorCode: openrouterError?.code ?? "OPENROUTER_REQUEST_FAILED",
+        httpStatus: openrouterError?.httpStatus,
+        durationMs: Date.now() - orStart,
+        retriedCount,
+      });
+    }
   }
 
   // 4. Deterministic Rule-Based Fallback
-  const fallbackReason =
-    "All configured AI model providers (Gemini, Groq, OpenRouter) were unavailable or unconfigured. Using deterministic rule-based guidance.";
+  const fallbackReason = budgetExceeded
+    ? `AI provider execution budget (${totalBudgetMs}ms) timed out before completion. Using deterministic rule-based guidance (Not AI-generated).`
+    : "All configured AI model providers (Gemini, Groq, OpenRouter) were unavailable or unconfigured. Using deterministic rule-based guidance (Not AI-generated).";
 
   attempts.push({
     target: "rule-based-fallback",

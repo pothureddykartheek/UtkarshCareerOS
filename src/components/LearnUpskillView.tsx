@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, BookOpen, ExternalLink, GraduationCap, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, BookOpen, ExternalLink, GraduationCap, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { CAREER_CATALOG, getCareerTrackById } from "../data/careerCatalog.ts";
 import { CURATED_LEARNING_CATALOG, type CatalogResourceKind } from "../data/learningCatalog.ts";
 import { useCareerOS } from "../context/CareerOSContext.tsx";
@@ -13,6 +13,7 @@ export function LearnUpskillView() {
     learningPlanLoading,
     learningPlanError,
     generateLearningPlan,
+    cancelAiRequest,
     startOnboarding,
   } = useCareerOS();
 
@@ -81,8 +82,9 @@ export function LearnUpskillView() {
               <select
                 id="learnCareerSelect"
                 value={selectedTrack.id}
+                disabled={learningPlanLoading}
                 onChange={(e) => setSelectedLearnCareerId(e.target.value)}
-                className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+                className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#080E1A] px-3.5 py-2 text-sm text-white focus:border-[#3B82F6] focus:outline-none disabled:opacity-60"
               >
                 {CAREER_CATALOG.map((track) => (
                   <option key={track.id} value={track.id}>
@@ -93,21 +95,33 @@ export function LearnUpskillView() {
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={() => generateLearningPlan(selectedTrack.id)}
-              disabled={learningPlanLoading}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white whitespace-nowrap cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${learningPlanLoading ? "animate-spin" : ""}`} />
-              <span>
-                {learningPlanLoading
-                  ? "Building Plan..."
-                  : cachedPlan
-                    ? "Refresh Learning Plan"
-                    : "Generate Learning Plan"}
-              </span>
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => generateLearningPlan(selectedTrack.id)}
+                disabled={learningPlanLoading}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${learningPlanLoading ? "animate-spin" : ""}`} />
+                <span>
+                  {learningPlanLoading
+                    ? "Building Plan..."
+                    : cachedPlan
+                      ? "Refresh Learning Plan"
+                      : "Generate Learning Plan"}
+                </span>
+              </button>
+              {learningPlanLoading && (
+                <button
+                  type="button"
+                  onClick={() => cancelAiRequest("learn-plan")}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-sm font-medium text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -115,12 +129,80 @@ export function LearnUpskillView() {
       {learningPlanError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-5 flex items-center gap-3 text-sm text-rose-200"
+          className="rounded-xl border border-rose-500/35 bg-rose-950/30 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-rose-200"
         >
-          <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-          <span>{learningPlanError}</span>
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-rose-100">
+                Learning Plan Generation Failed
+              </h2>
+              <p className="text-sm text-rose-200/90">{learningPlanError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => generateLearningPlan(selectedTrack.id)}
+            disabled={learningPlanLoading}
+            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
+
+      {learningPlanLoading && (
+        <section aria-label="Building learning plan" className="space-y-4">
+          <div className="rounded-xl border border-[#3B82F6]/35 bg-[#111B2E] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200">
+            <div className="flex items-center gap-2.5">
+              <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin shrink-0" />
+              <span>Building structured weekly learning modules for {selectedTrack.title}...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => cancelAiRequest("learn-plan")}
+              className="px-3 py-1 rounded-md border border-slate-700 bg-[#080E1A] hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          {[1, 2].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-xl border border-slate-800 bg-[#111B2E] p-6 space-y-3 animate-pulse"
+            >
+              <div className="h-5 w-48 bg-slate-800 rounded" />
+              <div className="h-4 w-full max-w-xl bg-slate-800/70 rounded" />
+              <div className="h-20 w-full bg-slate-800/50 rounded-lg" />
+            </div>
+          ))}
+        </section>
+      )}
+
+      {profile.moduleProgress.discoverCompleted &&
+        !learningPlanLoading &&
+        !cachedPlan &&
+        !learningPlanError && (
+          <section className="rounded-xl border border-slate-800 bg-[#111B2E] p-8 text-center space-y-4">
+            <Sparkles className="w-6 h-6 text-[#8B5CF6] mx-auto" />
+            <h2 className="text-lg font-semibold text-white">
+              No Learning Plan Saved for {selectedTrack.title} Yet
+            </h2>
+            <p className="text-sm text-slate-400 max-w-lg mx-auto">
+              Generate a personalized study plan with weekly modules, hands-on checkpoints, and
+              curated learning catalog links.
+            </p>
+            <button
+              type="button"
+              onClick={() => generateLearningPlan(selectedTrack.id)}
+              disabled={learningPlanLoading}
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-sm font-medium text-white cursor-pointer"
+            >
+              <span>Generate Learning Plan</span>
+            </button>
+          </section>
+        )}
 
       {cachedPlan && !learningPlanLoading && (
         <div className="space-y-5">

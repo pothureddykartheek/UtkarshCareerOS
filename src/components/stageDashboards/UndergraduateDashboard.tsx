@@ -15,6 +15,7 @@ import {
   Sparkles,
   Target,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { useCareerOS } from "../../context/CareerOSContext.tsx";
 import { CAREER_DOMAIN_LABELS, getCareerTrackById } from "../../data/careerCatalog.ts";
@@ -40,6 +41,7 @@ export function UndergraduateDashboard() {
     recommendationsLoading,
     recommendationsError,
     generateRecommendations,
+    cancelAiRequest,
     pinTargetCareer,
     openProfileEditor,
   } = useCareerOS();
@@ -106,7 +108,7 @@ export function UndergraduateDashboard() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => generateRecommendations()}
@@ -116,6 +118,16 @@ export function UndergraduateDashboard() {
               <RefreshCw className={`w-3.5 h-3.5 ${recommendationsLoading ? "animate-spin" : ""}`} />
               <span>{recommendationsLoading ? "Analyzing..." : "Refresh Matches"}</span>
             </button>
+            {recommendationsLoading && (
+              <button
+                type="button"
+                onClick={() => cancelAiRequest("recommend")}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-[#0B1221] hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
             <div className="px-4 py-2 rounded-xl border border-slate-800 bg-[#0B1221] text-right">
               <div className="text-[11px] text-slate-400">Readiness</div>
               <div className="text-xl font-mono tabular-nums font-bold text-[#3B82F6]">
@@ -208,30 +220,63 @@ export function UndergraduateDashboard() {
               )}
 
               {profileDirtySinceLastRecommend && (
-                <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300 flex items-center justify-between">
+                <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300 flex items-center justify-between gap-3">
                   <span>Profile updated since last analysis. Click Refresh Matches to update.</span>
                   <button
                     type="button"
                     onClick={() => generateRecommendations()}
-                    className="underline font-medium hover:text-white"
+                    disabled={recommendationsLoading}
+                    className="underline font-medium hover:text-white disabled:opacity-50 cursor-pointer"
                   >
-                    Refresh
+                    {recommendationsLoading ? "Analyzing..." : "Refresh"}
                   </button>
                 </div>
               )}
 
-              {recommendations.length === 0 ? (
+              {recommendationsLoading && (
+                <div
+                  aria-label="Analyzing career matches"
+                  className="space-y-4"
+                >
+                  <div className="p-4 rounded-xl border border-[#3B82F6]/35 bg-[#111B2E] flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200">
+                    <div className="flex items-center gap-2.5">
+                      <RefreshCw className="w-4 h-4 text-[#3B82F6] animate-spin shrink-0" />
+                      <span>Analyzing your profile across multi-sector career tracks...</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => cancelAiRequest("recommend")}
+                      className="px-3 py-1 rounded-md border border-slate-700 bg-[#0B1221] hover:bg-slate-800 text-xs text-slate-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  {[1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-slate-800 bg-[#111B2E] p-5 space-y-3 animate-pulse"
+                    >
+                      <div className="h-5 w-48 bg-slate-800 rounded" />
+                      <div className="h-4 w-full bg-slate-800/70 rounded" />
+                      <div className="h-16 w-full bg-slate-800/50 rounded-lg" />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!recommendationsLoading && recommendations.length === 0 ? (
                 <div className="p-8 rounded-xl border border-slate-800 bg-[#111B2E] text-center space-y-3">
                   <p className="text-sm text-slate-300">No career recommendations loaded yet.</p>
                   <button
                     type="button"
                     onClick={() => generateRecommendations()}
-                    className="px-4 py-2 rounded-lg bg-[#3B82F6] text-xs font-medium text-white cursor-pointer"
+                    disabled={recommendationsLoading}
+                    className="px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-60 text-xs font-medium text-white cursor-pointer"
                   >
                     Generate Recommendations
                   </button>
                 </div>
-              ) : (
+              ) : !recommendationsLoading ? (
                 <div className="space-y-4">
                   {recommendations.map((rec) => {
                     const track = getCareerTrackById(rec.careerId);
@@ -317,7 +362,7 @@ export function UndergraduateDashboard() {
                     );
                   })}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 

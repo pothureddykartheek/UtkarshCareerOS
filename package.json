@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/reliability.test.ts tests/careerIntelligence.test.ts tests/stageAwareOnboarding.test.ts tests/multiAgentAssessment.test.ts tests/opportunitiesIntegrity.test.ts"
+    "test": "tsx --test tests/reliability.test.ts tests/careerIntelligence.test.ts tests/stageAwareOnboarding.test.ts tests/multiAgentAssessment.test.ts tests/opportunitiesIntegrity.test.ts tests/aiReliabilityWorkflow.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
