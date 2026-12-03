@@ -838,6 +838,7 @@ export function CareerIntelligenceView() {
                     {report && (
                       <ConsolidatedCareerReportView
                         report={report}
+                        profile={profile}
                         isStale={assessmentStaleness.isStale}
                         staleReason={assessmentStaleness.reason}
                         loading={multiAgentLoading}

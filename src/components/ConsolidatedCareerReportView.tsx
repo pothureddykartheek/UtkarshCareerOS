@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Download,
   ExternalLink,
   FileText,
   FolderGit2,
@@ -16,6 +17,7 @@ import {
   GraduationCap,
   Layers,
   ListChecks,
+  Printer,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -27,11 +29,14 @@ import type {
   MultiAgentAssessmentSnapshot,
   ReportProvenanceType,
   ReportSectionMeta,
+  StudentProfile,
 } from "../domain/types.ts";
 import { formatAcademicYearLabel } from "../domain/profileSync.ts";
+import { generateCareerReportPdf } from "../utils/pdfExport.ts";
 
 export interface ConsolidatedCareerReportViewProps {
   report: NonNullable<MultiAgentAssessmentSnapshot["consolidatedReport"]>;
+  profile?: StudentProfile | null;
   isStale: boolean;
   staleReason: string | null;
   loading: boolean;
@@ -118,6 +123,7 @@ function getIndexDotClass(type?: ReportProvenanceType): string {
 
 export function ConsolidatedCareerReportView({
   report,
+  profile,
   isStale,
   staleReason,
   loading,
@@ -125,6 +131,31 @@ export function ConsolidatedCareerReportView({
   onSelectTargetCareer,
 }: ConsolidatedCareerReportViewProps) {
   const sections = report.sections as ConsolidatedReportSections;
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+
+  const handleDownloadPdf = () => {
+    const res = generateCareerReportPdf({ report, profile, filename: `Utkarsh_CareerOS_Report_${report.targetCareerTitle || "Career"}.pdf` });
+    if (!res.success) {
+      setExportMessage(res.error || "Failed to generate PDF.");
+    } else {
+      setExportMessage("PDF downloaded successfully!");
+      setTimeout(() => setExportMessage(null), 4000);
+    }
+  };
+
+  const handleDownloadLearningPlanPdf = () => {
+    const res = generateCareerReportPdf({ report, profile, filename: `Utkarsh_CareerOS_LearningPlan_${report.targetCareerTitle || "Career"}.pdf`, isLearningPlanOnly: true });
+    if (!res.success) {
+      setExportMessage(res.error || "Failed to generate Learning Plan PDF.");
+    } else {
+      setExportMessage("Learning Plan PDF downloaded successfully!");
+      setTimeout(() => setExportMessage(null), 4000);
+    }
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
 
   const defaultExpanded = useMemo(() => {
     const initial = new Set<number>([1, 4, 6, 15]);
@@ -240,6 +271,33 @@ export function ConsolidatedCareerReportView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={handleDownloadPdf}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#C9A45C]/40 bg-[#C9A45C]/10 hover:bg-[#C9A45C]/25 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer shadow-xs"
+              title="Download Full Career Report as PDF (All 17 Sections)"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Download Full Career Report (PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadLearningPlanPdf}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1221] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Export Learning Plan PDF"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Export Learning Plan (PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1221] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Print Report"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              <span>Print Report</span>
+            </button>
+            <button
+              type="button"
               onClick={expandAll}
               className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1221] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
             >
@@ -263,6 +321,12 @@ export function ConsolidatedCareerReportView({
             </button>
           </div>
         </div>
+
+        {exportMessage && (
+          <div role="status" className="rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 p-3 flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-200">
+            <span>{exportMessage}</span>
+          </div>
+        )}
 
         {(isStale || hasLegacyReportShape) && (
           <div
